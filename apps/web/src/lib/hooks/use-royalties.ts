@@ -1,10 +1,6 @@
 'use client';
 
-import {
-  useQuery,
-  useMutation,
-  type UseQueryOptions,
-} from '@tanstack/react-query';
+import { useQuery, type UseQueryOptions } from '@tanstack/react-query';
 import { apiClient } from '../api-client';
 import type {
   RoyaltySummary,
@@ -38,7 +34,6 @@ export const royaltyKeys = {
 
 export interface StatementListParams extends PaginationParams {
   period?: string;
-  artistId?: string;
   status?: RoyaltyStatementStatus;
 }
 
@@ -129,18 +124,5 @@ export function useRoyaltiesByPlatform(
         getToken(),
       ),
     ...options,
-  });
-}
-
-// ---- Mutations ----
-
-export function useSyncRoyalties() {
-  return useMutation({
-    mutationFn: () =>
-      apiClient.post<{ jobId: string }>(
-        '/royalties/sync',
-        {},
-        getToken(),
-      ),
   });
 }

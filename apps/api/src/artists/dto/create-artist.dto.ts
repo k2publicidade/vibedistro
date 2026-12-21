@@ -30,7 +30,7 @@ export class CreateArtistDto {
 
   @ApiPropertyOptional()
   @IsOptional()
-  @IsEmail()
+  @IsEmail({}, { message: 'Digite um e-mail válido.' })
   email?: string;
 
   @ApiPropertyOptional()

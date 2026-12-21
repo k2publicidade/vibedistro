@@ -11,7 +11,6 @@ import type {
   Artist,
   PaginatedResponse,
   PaginationParams,
-  SortParams,
 } from '../types';
 import { getToken, buildQuery } from './utils';
 
@@ -28,24 +27,23 @@ export const artistKeys = {
 
 // ---- Params ----
 
-export interface ArtistListParams extends PaginationParams, SortParams {
+export interface ArtistListParams extends PaginationParams {
   search?: string;
 }
 
+/** null clears the field */
 export interface CreateArtistBody {
   stageName: string;
   legalName: string;
-  genre?: string;
-  bio?: string;
-  country?: string;
-  city?: string;
-  email?: string;
-  phone?: string;
-  avatarUrl?: string;
-  spotifyId?: string;
-  appleMusicId?: string;
-  instagramHandle?: string;
-  websiteUrl?: string;
+  bio?: string | null;
+  country?: string | null;
+  city?: string | null;
+  email?: string | null;
+  phone?: string | null;
+  spotifyId?: string | null;
+  appleMusicId?: string | null;
+  instagramHandle?: string | null;
+  websiteUrl?: string | null;
 }
 
 export interface UpdateArtistBody extends Partial<CreateArtistBody> {}

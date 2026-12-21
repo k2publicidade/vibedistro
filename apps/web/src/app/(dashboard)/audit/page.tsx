@@ -1,298 +1,122 @@
 'use client';
 
 import { useState } from 'react';
-import {
-  FileText,
-  Search,
-  ChevronLeft,
-  ChevronRight,
-  Clock,
-  ArrowRight,
-} from 'lucide-react';
-import { cn } from '@/lib/cn';
-import { Skeleton } from '@/components/ui/skeleton';
+import Link from 'next/link';
+import { formatDateTime } from '@/lib/format';
+import { statusInfo } from '@/lib/release-status';
+import { useAuditActions, useAuditLogs } from '@/lib/hooks/use-audit';
+import type { AuditLog } from '@/lib/types';
+import { PageHeader } from '@/components/layout/page-header';
+import { EmptyState, ErrorState, Pagination } from '@/components/layout/list-states';
 import { Button } from '@/components/ui/button';
-import { Badge } from '@/components/ui/badge';
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select';
-import { useAuditLogs, useAuditActions } from '@/lib/hooks/use-audit';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { Skeleton } from '@/components/ui/skeleton';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+import { formatPeriod } from '../royalties/_components/format';
+import { personName } from '../tickets/_components/labels';
 
-// ---- Helpers ----
-
-const ACTION_COLORS: Record<string, string> = {
-  CREATE: 'bg-emerald-500/10 text-emerald-500 border-emerald-500/20',
-  UPDATE: 'bg-blue-500/10 text-blue-500 border-blue-500/20',
-  DELETE: 'bg-red-500/10 text-red-500 border-red-500/20',
-  LOGIN: 'bg-purple-500/10 text-purple-500 border-purple-500/20',
-  LOGOUT: 'bg-muted text-muted-foreground border-border',
-  SYNC: 'bg-yellow-500/10 text-yellow-500 border-yellow-500/20',
-  APPROVE: 'bg-emerald-500/10 text-emerald-500 border-emerald-500/20',
-  REJECT: 'bg-red-500/10 text-red-500 border-red-500/20',
+const ACTIONS: Record<string, string> = {
+  'release.status_changed': 'Mudança de status',
+  'analytics.streams_synced': 'Atualização de streams',
+  'analytics.statement_synced': 'Extrato recebido',
 };
-
-function getActionColor(action: string): string {
-  const key = Object.keys(ACTION_COLORS).find((k) =>
-    action.toUpperCase().includes(k),
-  );
-  return (key ? ACTION_COLORS[key] : undefined) ?? 'bg-muted text-muted-foreground border-border';
-}
-
-function formatRelativeTime(dateStr: string): string {
-  const diff = Date.now() - new Date(dateStr).getTime();
-  const mins = Math.floor(diff / 60000);
-  if (mins < 1) return 'Agora';
-  if (mins < 60) return `${mins}min atras`;
-  const hours = Math.floor(mins / 60);
-  if (hours < 24) return `${hours}h atras`;
-  const days = Math.floor(hours / 24);
-  if (days < 7) return `${days}d atras`;
-  return new Intl.DateTimeFormat('pt-BR', {
-    day: '2-digit',
-    month: 'short',
-    hour: '2-digit',
-    minute: '2-digit',
-  }).format(new Date(dateStr));
-}
-
-const ENTITY_TYPES = [
-  'Release',
-  'Track',
-  'Artist',
-  'User',
-  'RoyaltyStatement',
-  'Ticket',
-  'Integration',
-];
-
-// ---- Page ----
 
 export default function AuditPage() {
   const [page, setPage] = useState(1);
-  const [searchInput, setSearchInput] = useState('');
-  const [actionFilter, setActionFilter] = useState<string>('all');
-  const [entityFilter, setEntityFilter] = useState<string>('all');
+  const [action, setAction] = useState<string>();
+  const actions = useAuditActions().data ?? [];
+  const { data, isLoading, isError, error, refetch } = useAuditLogs({ page, perPage: 20, action });
+  const logs = data?.data ?? [];
 
-  const params = {
-    page,
-    perPage: 20,
-    ...(actionFilter !== 'all' && { action: actionFilter }),
-    ...(entityFilter !== 'all' && { entityType: entityFilter }),
-  };
-
-  const logs = useAuditLogs(params);
-  const actions = useAuditActions();
-
-  const logsData = logs.data?.data ?? [];
-  const meta = logs.data?.meta;
-
-  const filteredLogs = searchInput
-    ? logsData.filter(
-        (l) =>
-          l.action.toLowerCase().includes(searchInput.toLowerCase()) ||
-          l.resource.toLowerCase().includes(searchInput.toLowerCase()) ||
-          l.actor?.email?.toLowerCase().includes(searchInput.toLowerCase()),
-      )
-    : logsData;
+  const filter = (value?: string) => { setAction(value); setPage(1); };
 
   return (
-    <div className="space-y-6">
-      {/* Header */}
-      <div>
-        <h1 className="text-2xl font-bold tracking-tight">Auditoria</h1>
-        <p className="text-sm text-muted-foreground mt-1">
-          Historico de atividades e alteracoes no sistema
-        </p>
-      </div>
-
-      {/* Filters */}
-      <div className="flex flex-col sm:flex-row items-start sm:items-center gap-3">
-        <div className="flex items-center gap-2.5 flex-1 w-full sm:max-w-sm px-3 py-2 rounded-lg bg-secondary/60 border border-border/30 focus-within:border-primary/30 transition-all">
-          <Search className="h-3.5 w-3.5 text-muted-foreground flex-shrink-0" />
-          <input
-            type="search"
-            placeholder="Buscar por acao, recurso ou usuario..."
-            value={searchInput}
-            onChange={(e) => setSearchInput(e.target.value)}
-            className="flex-1 bg-transparent text-sm outline-none placeholder:text-muted-foreground/50"
-          />
-        </div>
-
-        <div className="flex items-center gap-2">
-          <Select
-            value={actionFilter}
-            onValueChange={(v) => {
-              setActionFilter(v);
-              setPage(1);
-            }}
-          >
-            <SelectTrigger className="w-[140px] h-9 text-xs bg-secondary/60 border-border/30">
-              <SelectValue placeholder="Acao" />
-            </SelectTrigger>
+    <>
+      <PageHeader title="Histórico de ações" count={data?.meta.total}>
+        {actions.length > 1 && (
+          <Select value={action ?? 'all'} onValueChange={(v) => filter(v === 'all' ? undefined : v)}>
+            <SelectTrigger aria-label="Filtrar por ação" className="w-56"><SelectValue /></SelectTrigger>
             <SelectContent>
-              <SelectItem value="all">Todas acoes</SelectItem>
-              {(Array.isArray(actions.data) ? actions.data : ((actions.data as any)?.data ?? [])).map((a: string) => (
-                <SelectItem key={a} value={a}>
-                  {a}
-                </SelectItem>
-              ))}
+              <SelectItem value="all">Todas as ações</SelectItem>
+              {actions.map((a) => <SelectItem key={a} value={a}>{ACTIONS[a] ?? a}</SelectItem>)}
             </SelectContent>
           </Select>
+        )}
+      </PageHeader>
 
-          <Select
-            value={entityFilter}
-            onValueChange={(v) => {
-              setEntityFilter(v);
-              setPage(1);
-            }}
-          >
-            <SelectTrigger className="w-[140px] h-9 text-xs bg-secondary/60 border-border/30">
-              <SelectValue placeholder="Entidade" />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="all">Todas entidades</SelectItem>
-              {ENTITY_TYPES.map((e) => (
-                <SelectItem key={e} value={e}>
-                  {e}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </div>
-      </div>
-
-      {/* Timeline */}
-      <div className="card-elevated rounded-xl">
-        {logs.isLoading ? (
-          <div className="p-5 space-y-4">
-            {Array.from({ length: 8 }).map((_, i) => (
-              <div key={i} className="flex items-start gap-3">
-                <Skeleton className="w-8 h-8 rounded-full flex-shrink-0" />
-                <div className="flex-1 space-y-2">
-                  <Skeleton className="h-4 w-64" />
-                  <Skeleton className="h-3 w-40" />
-                </div>
-                <Skeleton className="h-3 w-20" />
-              </div>
-            ))}
-          </div>
-        ) : filteredLogs.length === 0 ? (
-          <div className="flex flex-col items-center justify-center py-16 text-center">
-            <FileText className="h-8 w-8 text-muted-foreground mb-2" />
-            <p className="text-sm text-muted-foreground">
-              {searchInput || actionFilter !== 'all' || entityFilter !== 'all'
-                ? 'Nenhum registro encontrado com esses filtros'
-                : 'Nenhum registro de auditoria'}
-            </p>
-          </div>
+      {isError ? (
+        <ErrorState error={error} onRetry={refetch} />
+      ) : !isLoading && logs.length === 0 ? (
+        action ? (
+          <EmptyState title="Nenhuma ação com esse filtro">
+            <Button variant="outline" onClick={() => filter()}>Limpar filtro</Button>
+          </EmptyState>
         ) : (
-          <div className="divide-y divide-border/50">
-            {filteredLogs.map((log) => {
-              const actorName = log.actor
-                ? log.actor.firstName
-                  ? `${log.actor.firstName} ${log.actor.lastName ?? ''}`
-                  : log.actor.email
-                : 'Sistema';
-              const actorInitials = log.actor
-                ? log.actor.firstName
-                  ? `${log.actor.firstName[0]}${(log.actor.lastName ?? '')[0] ?? ''}`
-                  : log.actor.email.slice(0, 2)
-                : 'SY';
-
-              return (
-                <div
-                  key={log.id}
-                  className="flex items-start gap-3 p-4 hover:bg-secondary/30 transition-colors"
-                >
-                  <div className="w-8 h-8 rounded-full bg-gradient-to-br from-primary/80 to-orange-600 flex items-center justify-center text-[10px] font-bold text-white flex-shrink-0 mt-0.5">
-                    {actorInitials.toUpperCase()}
-                  </div>
-
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <span className="text-sm font-medium">{actorName}</span>
-                      <Badge
-                        variant="outline"
-                        className={cn('text-[10px]', getActionColor(log.action))}
-                      >
-                        {log.action}
-                      </Badge>
-                      <span className="text-xs text-muted-foreground">
-                        {log.resource}
-                        {log.resourceId && (
-                          <span className="text-muted-foreground/60">
-                            {' '}
-                            #{log.resourceId.slice(0, 8)}
-                          </span>
-                        )}
-                      </span>
-                    </div>
-                    {(log.before || log.after) && (
-                      <div className="mt-1.5 text-xs text-muted-foreground/70 flex items-center gap-1">
-                        {log.before && (
-                          <span className="bg-red-500/5 px-1.5 py-0.5 rounded text-red-400/70 font-mono truncate max-w-[200px]">
-                            {JSON.stringify(log.before).slice(0, 50)}
-                          </span>
-                        )}
-                        {log.before && log.after && (
-                          <ArrowRight className="h-3 w-3 flex-shrink-0" />
-                        )}
-                        {log.after && (
-                          <span className="bg-emerald-500/5 px-1.5 py-0.5 rounded text-emerald-400/70 font-mono truncate max-w-[200px]">
-                            {JSON.stringify(log.after).slice(0, 50)}
-                          </span>
-                        )}
-                      </div>
-                    )}
-                  </div>
-
-                  <div className="flex items-center gap-1 text-xs text-muted-foreground flex-shrink-0">
-                    <Clock className="h-3 w-3" />
-                    {formatRelativeTime(log.createdAt)}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        )}
-
-        {meta && meta.totalPages > 1 && (
-          <div className="flex items-center justify-between p-4 border-t border-border">
-            <p className="text-xs text-muted-foreground">
-              Pagina {meta.page} de {meta.totalPages}
-              {meta.total != null && (
-                <span className="ml-1">({meta.total} registros)</span>
-              )}
-            </p>
-            <div className="flex gap-2">
-              <Button
-                variant="outline"
-                size="sm"
-                disabled={page <= 1}
-                onClick={() => setPage((p) => Math.max(1, p - 1))}
-                className="gap-1"
-              >
-                <ChevronLeft className="h-4 w-4" />
-                Anterior
-              </Button>
-              <Button
-                variant="outline"
-                size="sm"
-                disabled={page >= meta.totalPages}
-                onClick={() => setPage((p) => p + 1)}
-                className="gap-1"
-              >
-                Proximo
-                <ChevronRight className="h-4 w-4" />
-              </Button>
-            </div>
-          </div>
-        )}
-      </div>
-    </div>
+          <EmptyState title="Nada registrado ainda" description="Quando alguém muda o status de um lançamento, fica registrado aqui quem foi e quando." />
+        )
+      ) : (
+        <Table>
+          <TableHeader>
+            <TableRow className="hover:bg-transparent">
+              <TableHead>Ação</TableHead>
+              <TableHead className="hidden sm:table-cell">Quem</TableHead>
+              <TableHead className="hidden sm:table-cell">Quando</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {isLoading
+              ? Array.from({ length: 8 }, (_, i) => (
+                  <TableRow key={i}>
+                    <TableCell colSpan={3}><Skeleton className="h-10 w-full" /></TableCell>
+                  </TableRow>
+                ))
+              : logs.map((log) => {
+                  const who = personName(log.actor) ?? 'Sistema';
+                  return (
+                    <TableRow key={log.id}>
+                      <TableCell>
+                        <Action log={log} />
+                        <p className="mt-1 text-muted-foreground sm:hidden">{who}, {formatDateTime(log.createdAt)}</p>
+                      </TableCell>
+                      <TableCell className="hidden text-muted-foreground sm:table-cell">{who}</TableCell>
+                      <TableCell className="hidden w-48 whitespace-nowrap text-muted-foreground sm:table-cell">{formatDateTime(log.createdAt)}</TableCell>
+                    </TableRow>
+                  );
+                })}
+          </TableBody>
+        </Table>
+      )}
+      <Pagination meta={data?.meta} onPage={setPage} />
+    </>
   );
+}
+
+function Action({ log }: { log: AuditLog }) {
+  const { release, before, after } = log;
+  const title = !release ? (
+    'um lançamento'
+  ) : release.deletedAt ? (
+    `${release.title} (excluído)`
+  ) : (
+    <Link href={`/releases/${release.id}`} className="font-medium underline-offset-4 hover:underline">{release.title}</Link>
+  );
+
+  switch (log.action) {
+    case 'release.status_changed':
+      return (
+        <>
+          <p className="text-base">Mudou o status de {title}</p>
+          <p className="text-muted-foreground">
+            De {statusInfo(String(before?.status)).label} para {statusInfo(String(after?.status)).label}
+          </p>
+          {typeof after?.note === 'string' && <p className="max-w-[70ch] text-muted-foreground">“{after.note}”</p>}
+        </>
+      );
+    case 'analytics.streams_synced':
+      return <p className="text-base">Atualizou os streams de {title}</p>;
+    case 'analytics.statement_synced':
+      return <p className="text-base">Recebeu o extrato de {formatPeriod(String(after?.period))}</p>;
+    default:
+      return <p className="text-base">{log.action}</p>;
+  }
 }

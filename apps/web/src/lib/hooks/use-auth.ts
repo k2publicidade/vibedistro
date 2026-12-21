@@ -10,7 +10,7 @@ export function useLogout() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: () =>
-      apiClient.post<void>('/auth/logout', {}, getToken()),
+      apiClient.post<void>('/auth/logout', { refreshToken: localStorage.getItem('refreshToken') }, getToken()),
     onSettled: () => {
       // Always clear local state, even on error
       if (typeof window !== 'undefined') {

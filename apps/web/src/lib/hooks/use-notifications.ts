@@ -52,14 +52,14 @@ export function useNotifications(
 
 export function useUnreadCount(
   options?: Omit<
-    UseQueryOptions<{ count: number }>,
+    UseQueryOptions<{ unreadCount: number }>,
     'queryKey' | 'queryFn'
   >,
 ) {
   return useQuery({
     queryKey: notificationKeys.unreadCount(),
     queryFn: () =>
-      apiClient.get<{ count: number }>(
+      apiClient.get<{ unreadCount: number }>(
         '/notifications/unread-count',
         getToken(),
       ),
@@ -92,7 +92,7 @@ export function useMarkAllAsRead() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: () =>
-      apiClient.patch<void>(
+      apiClient.patch<{ updated: number }>(
         '/notifications/read-all',
         {},
         getToken(),

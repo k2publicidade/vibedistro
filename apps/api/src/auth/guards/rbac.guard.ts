@@ -4,6 +4,9 @@ import { PERMISSIONS_KEY } from '../decorators/require-permissions.decorator';
 import { IS_PUBLIC_KEY } from '../decorators/public.decorator';
 import type { SessionUser } from '@vibedistro/types';
 
+export const hasPermission = (user: SessionUser, permission: string) =>
+  user.roleSlug === 'super_admin' || user.permissions.includes(permission);
+
 @Injectable()
 export class RbacGuard implements CanActivate {
   constructor(private readonly reflector: Reflector) {}
@@ -28,15 +31,8 @@ export class RbacGuard implements CanActivate {
 
     if (!user) return false;
 
-    // Super admin bypass
-    if (user.roleSlug === 'super_admin') return true;
-
-    const hasAll = requiredPermissions.every((required) =>
-      user.permissions.includes(required),
-    );
-
-    if (!hasAll) {
-      throw new ForbiddenException('Insufficient permissions');
+    if (!requiredPermissions.every((required) => hasPermission(user, required))) {
+      throw new ForbiddenException('Seu perfil não tem permissão para isso.');
     }
 
     return true;

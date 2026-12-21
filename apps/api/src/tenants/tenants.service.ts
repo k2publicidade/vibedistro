@@ -26,13 +26,13 @@ export class TenantsService {
       where: { id, deletedAt: null },
       include: { branding: true },
     });
-    if (!tenant) throw new NotFoundException('Tenant not found');
+    if (!tenant) throw new NotFoundException('Selo não encontrado.');
     return tenant;
   }
 
   async findBySlug(slug: string) {
     const tenant = await this.prisma.tenant.findFirst({ where: { slug, deletedAt: null }, include: { branding: true } });
-    if (!tenant) throw new NotFoundException('Tenant not found');
+    if (!tenant) throw new NotFoundException('Selo não encontrado.');
     return tenant;
   }
 
@@ -41,13 +41,13 @@ export class TenantsService {
       where: { id: tenantId, deletedAt: null },
       include: { branding: true },
     });
-    if (!tenant) throw new NotFoundException('Tenant not found');
+    if (!tenant) throw new NotFoundException('Selo não encontrado.');
     return tenant;
   }
 
   async create(dto: { name: string; slug: string; plan?: string; ownerId?: string }) {
     const existing = await this.prisma.tenant.findUnique({ where: { slug: dto.slug } });
-    if (existing) throw new ConflictException('Slug already taken');
+    if (existing) throw new ConflictException('Este endereço já está em uso.');
     return this.prisma.tenant.create({ data: dto as any });
   }
 

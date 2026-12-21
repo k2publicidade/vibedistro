@@ -86,3 +86,7 @@ packages/database/packages/
 # Docs (generated)
 docs/
 .vercel
+
+# Local master storage (STORAGE_PROVIDER=local) and agent tool state
+.storage/
+.omc/

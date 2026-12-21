@@ -1,6 +1,7 @@
 # VibeDistro Worker — Production Dockerfile
 FROM node:20-alpine AS base
-RUN apk add --no-cache libc6-compat
+# openssl: without it Prisma picks an engine this Alpine cannot load
+RUN apk add --no-cache libc6-compat openssl
 WORKDIR /app
 
 # ---- Install dependencies ----
@@ -44,4 +45,5 @@ COPY --from=prisma /app/packages/database/src/generated ./packages/database/src/
 WORKDIR /app/apps/worker
 USER worker
 
-CMD ["node", "dist/main.js"]
+# tsx: the workspace packages (database, integrations) are shipped as TypeScript
+CMD ["node", "--import", "tsx", "dist/main.js"]

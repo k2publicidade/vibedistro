@@ -7,26 +7,8 @@ import {
   type UseQueryOptions,
 } from '@tanstack/react-query';
 import { apiClient } from '../api-client';
+import type { Tenant } from '../types';
 import { getToken } from './utils';
-
-export interface Tenant {
-  id: string;
-  name: string;
-  slug: string;
-  plan: string;
-  maxArtists: number;
-  maxReleases: number;
-  maxStorageGb: number;
-  platformFeePercent: number;
-  defaultLanguage: string;
-  defaultTerritory: string;
-  apiKey: string | null;
-  webhookUrl: string | null;
-  branding?: {
-    primaryColor: string;
-    logoUrl: string | null;
-  } | null;
-}
 
 export const tenantKeys = {
   current: ['tenant', 'current'] as const,
@@ -43,21 +25,11 @@ export function useCurrentTenant(
   });
 }
 
-export interface UpdateTenantBody {
-  name?: string;
-  platformFeePercent?: number;
-  defaultLanguage?: string;
-  defaultTerritory?: string;
-  webhookUrl?: string;
-}
-
 export function useUpdateCurrentTenant() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (body: UpdateTenantBody & { id: string }) => {
-      const { id, ...data } = body;
-      return apiClient.patch<Tenant>(`/tenants/${id}`, data, getToken());
-    },
+    mutationFn: ({ id, name }: { id: string; name: string }) =>
+      apiClient.patch<Tenant>(`/tenants/${id}`, { name }, getToken()),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: tenantKeys.current });
     },

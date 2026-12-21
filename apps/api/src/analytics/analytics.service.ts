@@ -1,254 +1,138 @@
 import { Injectable } from '@nestjs/common';
 import { PrismaService } from '../database/prisma.service';
 
-type Period = '7d' | '30d' | '90d' | '1y';
+const DAYS: Record<string, number> = { '7d': 7, '30d': 30, '90d': 90, '1y': 365 };
 
-function periodToDays(period: Period): number {
-  const map: Record<Period, number> = { '7d': 7, '30d': 30, '90d': 90, '1y': 365 };
-  return map[period] ?? 30;
+/** Start of the period: 30 days ago when the period is missing or unknown. */
+function since(period: string | undefined, times = 1): Date {
+  return new Date(Date.now() - (DAYS[period ?? ''] ?? 30) * times * 24 * 60 * 60 * 1000);
 }
 
-function dateRangeFromPeriod(period: Period) {
-  const days = periodToDays(period);
-  const now = new Date();
-  const from = new Date(now.getTime() - days * 24 * 60 * 60 * 1000);
-  const prevFrom = new Date(from.getTime() - days * 24 * 60 * 60 * 1000);
-  return { from, to: now, prevFrom, prevTo: from };
-}
-
+/** Streams come from the stores' royalty reports, and a period means "reports received since then". */
 @Injectable()
 export class AnalyticsService {
   constructor(private readonly prisma: PrismaService) {}
 
-  async getOverview(tenantId: string, period: Period) {
-    const { from, to, prevFrom, prevTo } = dateRangeFromPeriod(period);
+  /** No revenue here: it needs the royalty permission, and stores pay in different currencies. */
+  async getOverview(tenantId: string, period = '30d') {
+    const from = since(period);
+    const streamsIn = async (createdAt: { gte: Date; lt?: Date }) => {
+      const { _sum } = await this.prisma.royaltyEntry.aggregate({ where: { tenantId, createdAt }, _sum: { streams: true } });
+      return Number(_sum.streams ?? 0);
+    };
 
-    const [current, previous, activeArtists, liveReleases, prevActiveArtists, prevLiveReleases] =
-      await Promise.all([
-        this.prisma.royaltyEntry.aggregate({
-          where: { tenantId, createdAt: { gte: from, lte: to } },
-          _sum: { streams: true, grossRevenueCents: true },
-        }),
-        this.prisma.royaltyEntry.aggregate({
-          where: { tenantId, createdAt: { gte: prevFrom, lte: prevTo } },
-          _sum: { streams: true, grossRevenueCents: true },
-        }),
-        this.prisma.royaltyEntry.findMany({
-          where: { tenantId, createdAt: { gte: from, lte: to }, trackIsrc: { not: null } },
-          distinct: ['trackIsrc'],
-          select: { trackIsrc: true },
-        }).then(async (entries) => {
-          if (entries.length === 0) return 0;
-          const isrcs = entries.map((e) => e.trackIsrc).filter(Boolean) as string[];
-          const tracks = await this.prisma.track.findMany({
-            where: { isrc: { in: isrcs }, tenantId },
-            select: { id: true },
-            distinct: ['id'],
-          });
-          const releaseTracks = await this.prisma.releaseTrack.findMany({
-            where: { trackId: { in: tracks.map((t) => t.id) } },
-            select: { release: { select: { artistId: true } } },
-            distinct: ['releaseId'],
-          });
-          const uniqueArtists = new Set(releaseTracks.map((rt) => rt.release.artistId));
-          return uniqueArtists.size;
-        }),
-        this.prisma.release.count({ where: { tenantId, status: 'LIVE', deletedAt: null } }),
-        // Previous period artists — simplified count
-        this.prisma.artist.count({ where: { tenantId, deletedAt: null } }),
-        this.prisma.release.count({
-          where: { tenantId, status: 'LIVE', deletedAt: null, liveSince: { lte: prevTo } },
-        }),
-      ]);
-
-    const totalStreams = Number(current._sum.streams ?? 0);
-    const totalRevenue = Number(current._sum.grossRevenueCents ?? 0);
-    const prevStreams = Number(previous._sum.streams ?? 0);
-    const prevRevenue = Number(previous._sum.grossRevenueCents ?? 0);
-
-    const calcDelta = (curr: number, prev: number) =>
-      prev === 0 ? (curr > 0 ? 100 : 0) : Math.round(((curr - prev) / prev) * 10000) / 100;
+    const [totalStreams, previous, totalArtists, totalReleases] = await Promise.all([
+      streamsIn({ gte: from }),
+      streamsIn({ gte: since(period, 2), lt: from }),
+      this.prisma.artist.count({ where: { tenantId, deletedAt: null } }),
+      this.prisma.release.count({ where: { tenantId, status: 'LIVE', deletedAt: null } }),
+    ]);
 
     return {
       totalStreams,
-      totalRevenue,
-      totalArtists: activeArtists || prevActiveArtists,
-      totalReleases: liveReleases,
-      deltas: {
-        streams: calcDelta(totalStreams, prevStreams),
-        revenue: calcDelta(totalRevenue, prevRevenue),
-        artists: calcDelta(activeArtists, prevActiveArtists),
-        releases: calcDelta(liveReleases, prevLiveReleases),
-      },
+      totalArtists,
+      totalReleases,
+      // null when there is no earlier number to compare with
+      streamsDelta: previous === 0 ? null : ((totalStreams - previous) / previous) * 100,
       period,
     };
   }
 
-  async getStreams(tenantId: string, query: { period?: Period; artistId?: string; releaseId?: string }) {
+  /** Streams per reported month (or quarter), oldest first. */
+  async getStreams(tenantId: string, query: { period?: string; artistId?: string; releaseId?: string }) {
     const { period = '30d', artistId, releaseId } = query;
-    const { from, to } = dateRangeFromPeriod(period as Period);
 
-    // Build optional ISRC filter from artistId or releaseId
-    let isrcFilter: string[] | undefined;
-
-    if (releaseId) {
-      const releaseTracks = await this.prisma.releaseTrack.findMany({
-        where: { releaseId },
-        include: { track: { select: { isrc: true } } },
+    let trackIsrc: { in: string[] } | undefined;
+    if (releaseId || artistId) {
+      const tracks = await this.prisma.track.findMany({
+        where: {
+          tenantId,
+          isrc: { not: null },
+          releaseTracks: { some: { release: { tenantId, ...(releaseId ? { id: releaseId } : { artistId }) } } },
+        },
+        select: { isrc: true },
       });
-      isrcFilter = releaseTracks.map((rt) => rt.track.isrc).filter(Boolean) as string[];
-    } else if (artistId) {
-      const releases = await this.prisma.release.findMany({
-        where: { artistId, tenantId },
-        select: { id: true },
-      });
-      const releaseTracks = await this.prisma.releaseTrack.findMany({
-        where: { releaseId: { in: releases.map((r) => r.id) } },
-        include: { track: { select: { isrc: true } } },
-      });
-      isrcFilter = releaseTracks.map((rt) => rt.track.isrc).filter(Boolean) as string[];
+      trackIsrc = { in: tracks.map((t) => t.isrc!) };
     }
 
-    const entries = await this.prisma.royaltyEntry.findMany({
-      where: {
-        tenantId,
-        createdAt: { gte: from, lte: to },
-        ...(isrcFilter && { trackIsrc: { in: isrcFilter } }),
-      },
-      select: { period: true, streams: true },
+    const rows = await this.prisma.royaltyEntry.groupBy({
+      by: ['period'],
+      where: { tenantId, createdAt: { gte: since(period) }, ...(trackIsrc && { trackIsrc }) },
+      _sum: { streams: true },
+      orderBy: { period: 'asc' },
     });
 
-    // Group by period
-    const grouped = new Map<string, bigint>();
-    for (const e of entries) {
-      const key = e.period;
-      grouped.set(key, (grouped.get(key) ?? BigInt(0)) + e.streams);
-    }
-
-    const timeSeries = Array.from(grouped.entries())
-      .map(([period, streams]) => ({ period, streams: Number(streams) }))
-      .sort((a, b) => a.period.localeCompare(b.period));
-
-    return { data: timeSeries, period };
+    return { data: rows.map((r) => ({ period: r.period, streams: Number(r._sum.streams ?? 0) })), period };
   }
 
-  async getTopReleases(tenantId: string, query: { period?: Period; limit?: number }) {
-    const { period = '30d', limit = 10 } = query;
-    const { from, to } = dateRangeFromPeriod(period as Period);
-
-    const entries = await this.prisma.royaltyEntry.findMany({
-      where: { tenantId, createdAt: { gte: from, lte: to }, releaseUpc: { not: null } },
-      select: { releaseUpc: true, streams: true, grossRevenueCents: true },
+  async getTopReleases(tenantId: string, query: { period?: string; limit?: number }) {
+    const { period = '30d' } = query;
+    const rows = await this.prisma.royaltyEntry.groupBy({
+      by: ['releaseUpc'],
+      where: { tenantId, createdAt: { gte: since(period) }, releaseUpc: { not: null } },
+      _sum: { streams: true },
+      orderBy: { _sum: { streams: 'desc' } },
+      take: Number(query.limit) || 10,
     });
 
-    const grouped = new Map<string, { streams: bigint; revenue: bigint }>();
-    for (const e of entries) {
-      const key = e.releaseUpc!;
-      const cur = grouped.get(key) ?? { streams: BigInt(0), revenue: BigInt(0) };
-      cur.streams += e.streams;
-      cur.revenue += e.grossRevenueCents;
-      grouped.set(key, cur);
-    }
-
-    const sorted = Array.from(grouped.entries())
-      .map(([upc, data]) => ({ upc, streams: Number(data.streams), revenueCents: Number(data.revenue) }))
-      .sort((a, b) => b.streams - a.streams)
-      .slice(0, limit);
-
-    // Enrich with release data
-    const upcs = sorted.map((s) => s.upc);
     const releases = await this.prisma.release.findMany({
-      where: { upc: { in: upcs }, tenantId },
-      select: { upc: true, title: true, artist: { select: { stageName: true } }, coverAsset: { select: { cdnUrl: true } } },
+      where: { upc: { in: rows.map((r) => r.releaseUpc!) }, tenantId, deletedAt: null },
+      select: { id: true, upc: true, title: true, coverAssetId: true, artist: { select: { stageName: true } } },
     });
-
-    const releaseMap = new Map(releases.map((r) => [r.upc, r]));
+    const byUpc = new Map(releases.map(({ upc, ...release }) => [upc, release]));
 
     return {
-      data: sorted.map((s) => ({
-        ...s,
-        title: releaseMap.get(s.upc)?.title ?? null,
-        artistName: releaseMap.get(s.upc)?.artist?.stageName ?? null,
-        coverUrl: releaseMap.get(s.upc)?.coverAsset?.cdnUrl ?? null,
+      // `release` is null when the store reported a UPC that is not in the catalog
+      data: rows.map((r) => ({
+        upc: r.releaseUpc,
+        streams: Number(r._sum.streams ?? 0),
+        release: byUpc.get(r.releaseUpc) ?? null,
       })),
       period,
     };
   }
 
-  async getTopTracks(tenantId: string, query: { period?: Period; limit?: number }) {
-    const { period = '30d', limit = 10 } = query;
-    const { from, to } = dateRangeFromPeriod(period as Period);
-
-    const entries = await this.prisma.royaltyEntry.findMany({
-      where: { tenantId, createdAt: { gte: from, lte: to }, trackIsrc: { not: null } },
-      select: { trackIsrc: true, streams: true, grossRevenueCents: true },
+  async getTopTracks(tenantId: string, query: { period?: string; limit?: number }) {
+    const { period = '30d' } = query;
+    const rows = await this.prisma.royaltyEntry.groupBy({
+      by: ['trackIsrc'],
+      where: { tenantId, createdAt: { gte: since(period) }, trackIsrc: { not: null } },
+      _sum: { streams: true },
+      orderBy: { _sum: { streams: 'desc' } },
+      take: Number(query.limit) || 10,
     });
 
-    const grouped = new Map<string, { streams: bigint; revenue: bigint }>();
-    for (const e of entries) {
-      const key = e.trackIsrc!;
-      const cur = grouped.get(key) ?? { streams: BigInt(0), revenue: BigInt(0) };
-      cur.streams += e.streams;
-      cur.revenue += e.grossRevenueCents;
-      grouped.set(key, cur);
-    }
-
-    const sorted = Array.from(grouped.entries())
-      .map(([isrc, data]) => ({ isrc, streams: Number(data.streams), revenueCents: Number(data.revenue) }))
-      .sort((a, b) => b.streams - a.streams)
-      .slice(0, limit);
-
-    const isrcs = sorted.map((s) => s.isrc);
     const tracks = await this.prisma.track.findMany({
-      where: { isrc: { in: isrcs }, tenantId },
+      where: { isrc: { in: rows.map((r) => r.trackIsrc!) }, tenantId },
       select: { isrc: true, title: true },
     });
-
-    const trackMap = new Map(tracks.map((t) => [t.isrc, t]));
+    const titles = new Map(tracks.map((t) => [t.isrc, t.title]));
 
     return {
-      data: sorted.map((s) => ({
-        ...s,
-        title: trackMap.get(s.isrc)?.title ?? null,
+      data: rows.map((r) => ({
+        isrc: r.trackIsrc,
+        streams: Number(r._sum.streams ?? 0),
+        title: titles.get(r.trackIsrc) ?? null,
       })),
       period,
     };
   }
 
-  async getPlatforms(tenantId: string, query: { period?: Period }) {
+  async getPlatforms(tenantId: string, query: { period?: string }) {
     const { period = '30d' } = query;
-    const { from, to } = dateRangeFromPeriod(period as Period);
-
-    const entries = await this.prisma.royaltyEntry.findMany({
-      where: { tenantId, createdAt: { gte: from, lte: to }, dspName: { not: null } },
-      select: { dspName: true, streams: true, grossRevenueCents: true },
+    const rows = await this.prisma.royaltyEntry.groupBy({
+      by: ['dspName'],
+      where: { tenantId, createdAt: { gte: since(period) }, dspName: { not: null } },
+      _sum: { streams: true },
+      orderBy: { _sum: { streams: 'desc' } },
     });
 
-    const grouped = new Map<string, { streams: bigint; revenue: bigint }>();
-    for (const e of entries) {
-      const key = e.dspName!;
-      const cur = grouped.get(key) ?? { streams: BigInt(0), revenue: BigInt(0) };
-      cur.streams += e.streams;
-      cur.revenue += e.grossRevenueCents;
-      grouped.set(key, cur);
-    }
-
-    const platforms = Array.from(grouped.entries())
-      .map(([platform, data]) => ({ platform, streams: Number(data.streams), revenueCents: Number(data.revenue) }))
-      .sort((a, b) => b.streams - a.streams);
-
-    const totalStreams = platforms.reduce((sum, p) => sum + p.streams, 0);
+    const platforms = rows.map((r) => ({ platform: r.dspName, streams: Number(r._sum.streams ?? 0) }));
+    const total = platforms.reduce((sum, p) => sum + p.streams, 0);
 
     return {
-      data: platforms.map((p) => ({
-        ...p,
-        percentage: totalStreams > 0 ? Math.round((p.streams / totalStreams) * 10000) / 100 : 0,
-      })),
+      data: platforms.map((p) => ({ ...p, percentage: total ? (p.streams / total) * 100 : 0 })),
       period,
     };
-  }
-
-  async syncManual() {
-    return { jobId: 'manual-sync-' + Date.now() };
   }
 }

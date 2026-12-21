@@ -6,6 +6,7 @@ import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
 import { ReleasesService } from './releases.service';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { RequirePermissions } from '../auth/decorators/require-permissions.decorator';
+import { hasPermission } from '../auth/guards/rbac.guard';
 import type { SessionUser, ReleaseStatus } from '@vibedistro/types';
 
 @ApiTags('releases')
@@ -20,10 +21,16 @@ export class ReleasesController {
     return this.releases.findAll(user.tenantId, query);
   }
 
+  @Get('counts')
+  @RequirePermissions('release:read:tenant')
+  counts(@CurrentUser() user: SessionUser) {
+    return this.releases.counts(user.tenantId);
+  }
+
   @Get(':id')
   @RequirePermissions('release:read:tenant')
   findOne(@CurrentUser() user: SessionUser, @Param('id') id: string) {
-    return this.releases.findOne(user.tenantId, id);
+    return this.releases.findDetail(user.tenantId, id);
   }
 
   @Post()
@@ -35,7 +42,14 @@ export class ReleasesController {
   @Patch(':id')
   @RequirePermissions('release:update:tenant')
   update(@CurrentUser() user: SessionUser, @Param('id') id: string, @Body() dto: any) {
-    return this.releases.update(user.tenantId, id, dto, user.id);
+    return this.releases.update(user.tenantId, id, dto, user.id, hasPermission(user, 'release:approve:tenant'));
+  }
+
+  @Post(':id/tracks/order')
+  @RequirePermissions('release:update:tenant')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  reorderTracks(@CurrentUser() user: SessionUser, @Param('id') id: string, @Body('trackIds') trackIds: unknown) {
+    return this.releases.reorderTracks(user.tenantId, id, trackIds, hasPermission(user, 'release:approve:tenant'));
   }
 
   @Post(':id/status')
@@ -45,15 +59,16 @@ export class ReleasesController {
     @CurrentUser() user: SessionUser,
     @Param('id') id: string,
     @Body('status') status: ReleaseStatus,
+    @Body('note') note?: string,
   ) {
-    return this.releases.transitionStatus(user.tenantId, id, status, user.id);
+    return this.releases.transitionStatus(user, id, status, note);
   }
 
   @Post(':id/submit')
   @RequirePermissions('release:submit:tenant')
   @ApiOperation({ summary: 'Submit approved release for distribution' })
   submit(@CurrentUser() user: SessionUser, @Param('id') id: string) {
-    return this.releases.transitionStatus(user.tenantId, id, 'SUBMITTED', user.id);
+    return this.releases.submit(user.tenantId, id, user.id);
   }
 
   @Delete(':id')

@@ -1,94 +1,40 @@
-'use client';
-
-import { useState, useCallback } from 'react';
+import { errorMessage, fetchBlob, getRefreshedToken } from '../api-client';
 import { getToken } from './utils';
 
-const API_BASE =
-  typeof window === 'undefined'
-    ? `${process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:3001'}/api/v1`
-    : '/api/v1';
+export const fetchAssetUrl = async (path: string) => URL.createObjectURL(await fetchBlob(path));
 
-export interface UploadedAsset {
-  id: string;
-  assetType: string;
-  originalFilename: string;
-  mimeType: string;
-  fileSizeBytes: number;
-  processingStatus: string;
-  createdAt: string;
+/** Saves a protected file to the user's computer. */
+export async function downloadFile(path: string, filename: string) {
+  const link = document.createElement('a');
+  link.href = await fetchAssetUrl(path);
+  link.download = filename;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 60_000);
 }
 
-export interface UploadState {
-  uploading: boolean;
-  progress: number;
-  error: string | null;
-  asset: UploadedAsset | null;
-}
+/** Masters go straight to the API: the web app's proxy limits the size of a request body. */
+const UPLOAD_URL = `${process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:3001'}/api/v1/assets/upload`;
 
-export function useUploadAsset() {
-  const [state, setState] = useState<UploadState>({
-    uploading: false,
-    progress: 0,
-    error: null,
-    asset: null,
-  });
+export type UploadType = 'AUDIO' | 'COVER_ART' | 'ARTIST_PHOTO';
 
-  const upload = useCallback(
-    async (
-      file: File,
-      assetType: 'AUDIO' | 'COVER_ART' | 'ARTIST_PHOTO' | 'DOCUMENT',
-    ): Promise<UploadedAsset | null> => {
-      setState({ uploading: true, progress: 0, error: null, asset: null });
+export async function uploadAsset(file: File, assetType: UploadType, onProgress?: (percent: number) => void): Promise<{ id: string }> {
+  const send = (token?: string | null) =>
+    new Promise<{ status: number; body: any }>((resolve, reject) => {
+      const xhr = new XMLHttpRequest(); // fetch() does not report upload progress
+      xhr.open('POST', `${UPLOAD_URL}?assetType=${assetType}`);
+      if (token) xhr.setRequestHeader('Authorization', `Bearer ${token}`);
+      xhr.responseType = 'json';
+      xhr.upload.onprogress = (e) => e.lengthComputable && onProgress?.(Math.round((e.loaded / e.total) * 100));
+      xhr.onload = () => resolve({ status: xhr.status, body: xhr.response });
+      xhr.onerror = () => reject(new Error('A conexão caiu durante o envio. Tente de novo.'));
+      const form = new FormData();
+      form.append('file', file);
+      xhr.send(form);
+    });
 
-      try {
-        const formData = new FormData();
-        formData.append('file', file);
-
-        const token = getToken();
-
-        const res = await new Promise<Response>((resolve, reject) => {
-          const xhr = new XMLHttpRequest();
-          xhr.open('POST', `${API_BASE}/assets/upload?assetType=${assetType}`);
-          if (token) xhr.setRequestHeader('Authorization', `Bearer ${token}`);
-
-          xhr.upload.addEventListener('progress', (e) => {
-            if (e.lengthComputable) {
-              setState((s) => ({ ...s, progress: Math.round((e.loaded / e.total) * 100) }));
-            }
-          });
-
-          xhr.addEventListener('load', () => {
-            resolve(new Response(xhr.responseText, {
-              status: xhr.status,
-              statusText: xhr.statusText,
-            }));
-          });
-          xhr.addEventListener('error', () => reject(new Error('Upload falhou')));
-          xhr.addEventListener('abort', () => reject(new Error('Upload cancelado')));
-
-          xhr.send(formData);
-        });
-
-        if (!res.ok) {
-          const body = await res.json().catch(() => ({}));
-          throw new Error(body?.message ?? `HTTP ${res.status}`);
-        }
-
-        const asset: UploadedAsset = await res.json();
-        setState({ uploading: false, progress: 100, error: null, asset });
-        return asset;
-      } catch (err: any) {
-        const msg = err?.message ?? 'Erro no upload';
-        setState({ uploading: false, progress: 0, error: msg, asset: null });
-        return null;
-      }
-    },
-    [],
-  );
-
-  const reset = useCallback(() => {
-    setState({ uploading: false, progress: 0, error: null, asset: null });
-  }, []);
-
-  return { ...state, upload, reset };
+  let res = await send(getToken());
+  if (res.status === 401) res = await send(await getRefreshedToken()); // the token lasts 15 minutes
+  if (res.status === 413) throw new Error('O arquivo é grande demais para este servidor.');
+  if (res.status >= 300) throw new Error(errorMessage(res.body ?? undefined, res.status));
+  return res.body;
 }

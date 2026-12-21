@@ -1,26 +1,52 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { Inject, Injectable, NotFoundException } from '@nestjs/common';
+import { DSP_RECIPIENTS, type Storage } from '@vibedistro/integrations';
+import { STORAGE } from '../assets/assets.service';
 import { PrismaService } from '../database/prisma.service';
-import { ProviderRegistryService } from './provider-registry.service';
 
 @Injectable()
 export class IntegrationsService {
   constructor(
     private readonly prisma: PrismaService,
-    private readonly providerRegistry: ProviderRegistryService,
+    @Inject(STORAGE) private readonly storage: Storage,
   ) {}
 
-  async getHealth(tenantId: string) {
-    const provider = this.providerRegistry.getDefaultProvider();
-    const health = await provider.healthCheck();
+  /** The setup this deployment still needs. Only says whether each value exists, never the value. */
+  readiness(env: NodeJS.ProcessEnv = process.env) {
     return {
-      provider: provider.providerName,
-      environment: provider.environment,
-      status: health.healthy ? 'healthy' : 'unhealthy',
-      latency: health.latencyMs ?? 0,
-      healthy: health.healthy,
-      checkedAt: health.checkedAt,
-      error: health.error,
+      dpid: !!env['DDEX_SENDER_DPID'],
+      isrcPrefix: !!env['ISRC_REGISTRANT_PREFIX'],
+      sharedStorage: this.storage.provider !== 'local',
+      live: env['DDEX_MESSAGE_CONTROL_TYPE'] === 'LiveMessage',
+      stores: Object.entries(DSP_RECIPIENTS).map(([id, { name }]) => ({ id, name })),
     };
+  }
+
+  async listDeliveries(tenantId: string, query: { page?: string; perPage?: string }) {
+    const page = Number(query.page) || 1;
+    const perPage = Math.min(Number(query.perPage) || 20, 100);
+    const where = { tenantId, provider: { startsWith: 'ddex:' }, release: { deletedAt: null } };
+    const [data, total] = await Promise.all([
+      this.prisma.externalMapping.findMany({
+        where,
+        skip: (page - 1) * perPage,
+        take: perPage,
+        orderBy: { updatedAt: 'desc' },
+        select: {
+          id: true, provider: true, environment: true, syncStatus: true, externalReference: true,
+          lastErrorMessage: true, lastSyncedAt: true,
+          release: { select: { id: true, title: true, upc: true, status: true, coverAssetId: true, artist: { select: { stageName: true } } } },
+        },
+      }),
+      this.prisma.externalMapping.count({ where }),
+    ]);
+    return { data, meta: { total, page, perPage, totalPages: Math.ceil(total / perPage) } };
+  }
+
+  async ernFile(tenantId: string, id: string) {
+    const delivery = await this.prisma.externalMapping.findFirst({ where: { id, tenantId, provider: { startsWith: 'ddex:' } } });
+    if (!delivery?.externalReference) throw new NotFoundException('Esta entrega ainda não tem pacote.');
+    const filename = `${delivery.externalReference.split('/').pop()}.xml`; // the folder is named after the UPC
+    return { filename, stream: await this.storage.getStream(`${delivery.externalReference}/${filename}`) };
   }
 
   async listFailedWebhooks(tenantId: string, query: { page?: number; perPage?: number }) {
@@ -37,77 +63,10 @@ export class IntegrationsService {
 
   async retryWebhook(tenantId: string, eventId: string) {
     const event = await this.prisma.webhookEvent.findFirst({ where: { id: eventId, tenantId } });
-    if (!event) throw new NotFoundException('Webhook event not found');
+    if (!event) throw new NotFoundException('Evento não encontrado.');
     return this.prisma.webhookEvent.update({
       where: { id: eventId },
       data: { status: 'RECEIVED', failureReason: null, nextRetryAt: new Date() },
     });
-  }
-
-  async listExternalMappings(tenantId: string, query: { entityType?: string; syncStatus?: string }) {
-    return this.prisma.externalMapping.findMany({
-      where: {
-        tenantId,
-        ...(query.entityType && { entityType: query.entityType }),
-        ...(query.syncStatus && { syncStatus: query.syncStatus as any }),
-      },
-      orderBy: { updatedAt: 'desc' },
-      take: 100,
-    });
-  }
-
-  async getStatus(tenantId: string) {
-    const [connection, pendingJobs] = await Promise.all([
-      this.prisma.integrationConnection.findFirst({
-        where: { tenantId, enabled: true },
-        orderBy: { updatedAt: 'desc' },
-      }),
-      this.prisma.jobExecution.count({
-        where: { tenantId, status: { in: ['QUEUED', 'RUNNING'] } },
-      }),
-    ]);
-
-    return {
-      connected: !!connection?.enabled,
-      connection: connection
-        ? {
-            id: connection.id,
-            provider: connection.provider,
-            environment: connection.environment,
-            enabled: connection.enabled,
-            lastHealthCheckAt: connection.lastHealthCheckAt,
-            lastHealthCheckOk: connection.lastHealthCheckOk,
-            lastHealthCheckError: connection.lastHealthCheckError,
-          }
-        : null,
-      pendingJobs,
-    };
-  }
-
-  async getSyncHistory(tenantId: string, query: { type?: string; page?: number; perPage?: number }) {
-    const { type } = query;
-    const page = Number(query.page) || 1;
-    const perPage = Number(query.perPage) || 20;
-    const skip = (page - 1) * perPage;
-
-    const where = {
-      tenantId,
-      ...(type && { jobName: type }),
-    };
-
-    const [data, total] = await Promise.all([
-      this.prisma.jobExecution.findMany({
-        where,
-        skip,
-        take: perPage,
-        orderBy: { createdAt: 'desc' },
-      }),
-      this.prisma.jobExecution.count({ where }),
-    ]);
-
-    return {
-      data,
-      meta: { total, page, perPage, totalPages: Math.ceil(total / perPage) },
-    };
   }
 }

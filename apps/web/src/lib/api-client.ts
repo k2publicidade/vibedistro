@@ -47,6 +47,7 @@ async function refreshAccessToken(): Promise<string | null> {
     if (data.refreshToken) {
       localStorage.setItem('refreshToken', data.refreshToken);
     }
+    if (data.user) localStorage.setItem('user', JSON.stringify(data.user));
     document.cookie = `token=${newToken}; path=/; max-age=${60 * 60 * 24 * 7}; samesite=lax`;
     return newToken;
   } catch {
@@ -54,7 +55,7 @@ async function refreshAccessToken(): Promise<string | null> {
   }
 }
 
-async function getRefreshedToken(): Promise<string | null> {
+export async function getRefreshedToken(): Promise<string | null> {
   if (!refreshPromise) {
     refreshPromise = refreshAccessToken().finally(() => {
       refreshPromise = null;
@@ -88,15 +89,28 @@ async function request<T>(
 
   if (!res.ok) {
     const body = await res.json().catch(() => ({}));
-    throw new ApiError(
-      res.status,
-      body?.error?.code ?? 'UNKNOWN',
-      body?.error?.message ?? `HTTP ${res.status}`,
-    );
+    throw new ApiError(res.status, body?.error ?? 'UNKNOWN', errorMessage(body, res.status));
   }
 
   if (res.status === 204) return undefined as T;
   return res.json() as Promise<T>;
+}
+
+/** Nest answers { statusCode, message, error }; validation errors bring `message` as a list. */
+export function errorMessage(body: { message?: string | string[] } | undefined, status: number): string {
+  if (status >= 500) return 'O servidor não conseguiu responder. Tente de novo em instantes.';
+  const message = Array.isArray(body?.message) ? body.message.join(' ') : body?.message;
+  return message || `A API recusou o pedido (HTTP ${status}).`;
+}
+
+/** Downloads a file that needs our token. Same refresh-once rule as request(). */
+export async function fetchBlob(path: string): Promise<Blob> {
+  const get = (token?: string | null) =>
+    fetch(`${API_BASE}${path}`, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+  let res = await get(localStorage.getItem('token'));
+  if (res.status === 401) res = await get(await getRefreshedToken());
+  if (!res.ok) throw new ApiError(res.status, 'UNKNOWN', errorMessage(await res.json().catch(() => ({})), res.status));
+  return res.blob();
 }
 
 export const apiClient = {

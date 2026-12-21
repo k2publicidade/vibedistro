@@ -33,12 +33,12 @@ export const ticketKeys = {
 export interface TicketListParams extends PaginationParams {
   status?: TicketStatus;
   priority?: TicketPriority;
+  search?: string;
 }
 
 export interface CreateTicketBody {
   subject: string;
   priority: TicketPriority;
-  category?: string;
   description: string;
 }
 
@@ -124,6 +124,7 @@ export function useAddTicketMessage() {
       qc.invalidateQueries({
         queryKey: ticketKeys.detail(variables.ticketId),
       });
+      qc.invalidateQueries({ queryKey: ticketKeys.lists() });
     },
   });
 }

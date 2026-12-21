@@ -31,6 +31,7 @@ export interface AuthTokens {
 export interface SessionUser {
   id: ID;
   email: string;
+  firstName?: string | null;
   tenantId: ID;
   roleSlug: string;
   permissions: string[]; // "resource:action:scope"

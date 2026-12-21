@@ -4,6 +4,7 @@ import {
 } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
 import { ArtistsService } from './artists.service';
+import { hasPermission } from '../auth/guards/rbac.guard';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { RequirePermissions } from '../auth/decorators/require-permissions.decorator';
 import { CreateArtistDto } from './dto/create-artist.dto';
@@ -45,7 +46,7 @@ export class ArtistsController {
     @Param('id') id: string,
     @Body() dto: UpdateArtistDto,
   ) {
-    return this.artists.update(user.tenantId, id, dto, user.id);
+    return this.artists.update(user.tenantId, id, dto, user.id, hasPermission(user, 'release:approve:tenant'));
   }
 
   @Delete(':id')

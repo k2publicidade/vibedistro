@@ -1,6 +1,7 @@
 # VibeDistro API — Production Dockerfile
 FROM node:20-alpine AS base
-RUN apk add --no-cache libc6-compat
+# openssl: without it Prisma picks an engine this Alpine cannot load
+RUN apk add --no-cache libc6-compat openssl
 WORKDIR /app
 
 # ---- Install dependencies ----
@@ -46,4 +47,5 @@ WORKDIR /app/apps/api
 USER nestjs
 EXPOSE 3001
 
-CMD ["node", "dist/apps/api/src/main.js"]
+# tsx: the workspace packages (database, integrations) are shipped as TypeScript
+CMD ["node", "--import", "tsx", "dist/apps/api/src/main.js"]

@@ -5,7 +5,7 @@ import {
 import { FileInterceptor } from '@nestjs/platform-express';
 import { ApiTags, ApiBearerAuth, ApiConsumes, ApiOperation, ApiBody } from '@nestjs/swagger';
 import type { Response } from 'express';
-import { AssetsService } from './assets.service';
+import { AssetsService, MAX_AUDIO_MB } from './assets.service';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { RequirePermissions } from '../auth/decorators/require-permissions.decorator';
 import type { SessionUser } from '@vibedistro/types';
@@ -18,7 +18,7 @@ export class AssetsController {
 
   @Post('upload')
   @RequirePermissions('asset:create:tenant')
-  @UseInterceptors(FileInterceptor('file', { limits: { fileSize: 200 * 1024 * 1024 } }))
+  @UseInterceptors(FileInterceptor('file', { limits: { fileSize: MAX_AUDIO_MB * 1024 * 1024 } }))
   @ApiConsumes('multipart/form-data')
   @ApiOperation({ summary: 'Upload an asset (audio, cover art, artist photo, document)' })
   @ApiBody({
@@ -62,18 +62,11 @@ export class AssetsController {
   }
 
   @Get(':id/thumbnail')
-  @ApiOperation({ summary: 'Get image thumbnail (serves original for now)' })
-  async thumbnail(
-    @CurrentUser() user: SessionUser,
-    @Param('id') id: string,
-    @Res() res: Response,
-  ) {
-    const { stream, mimeType } = await this.assets.getFileStream(user.tenantId, id);
-    res.set({
-      'Content-Type': mimeType,
-      'Cache-Control': 'public, max-age=86400',
-    });
-    stream.pipe(res);
+  @RequirePermissions('asset:read:tenant')
+  @ApiOperation({ summary: 'Small JPEG of an image asset' })
+  async thumbnail(@CurrentUser() user: SessionUser, @Param('id') id: string, @Res() res: Response) {
+    const jpeg = await this.assets.getThumbnail(user.tenantId, id);
+    res.set({ 'Content-Type': 'image/jpeg', 'Cache-Control': 'private, max-age=86400' }).send(jpeg);
   }
 
   @Delete(':id')

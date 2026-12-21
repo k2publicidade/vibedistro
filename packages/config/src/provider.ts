@@ -20,8 +20,9 @@ export const revelatorConfigSchema = z.object({
   REVELATOR_API_URL: z.string().url().default('https://api.revelator.com'),
 
   // Partner credentials (UUID key + opaque user ID)
-  REVELATOR_PARTNER_API_KEY: z.string().uuid(),
-  REVELATOR_PARTNER_USER_ID: z.string().min(1),
+  // Optional: VibeDistro delivers directly to DSPs; Revelator is legacy and off by default
+  REVELATOR_PARTNER_API_KEY: z.string().default(''),
+  REVELATOR_PARTNER_USER_ID: z.string().default(''),
 
   // Optional: pin enterpriseId instead of resolving from login
   REVELATOR_ENTERPRISE_ID: z.coerce.number().default(0),

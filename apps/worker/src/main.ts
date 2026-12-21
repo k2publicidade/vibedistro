@@ -2,7 +2,8 @@ import { Worker, Queue, QueueEvents } from 'bullmq';
 import { Redis } from 'ioredis';
 import { prisma } from '@vibedistro/database';
 import { createRevelatorConfig, RevelatorAuthClient, RevelatorProvider } from '@vibedistro/integrations/revelator';
-import { syncReleaseProcessor } from './processors/sync-release.processor.js';
+import { createStorage } from '@vibedistro/integrations';
+import { ddexSettingsFromEnv, releaseFailedSubmit, syncReleaseProcessor } from './processors/sync-release.processor.js';
 import { webhookProcessor } from './processors/webhook.processor.js';
 import { analyticsProcessor } from './processors/analytics.processor.js';
 
@@ -14,6 +15,8 @@ const connection = new Redis(REDIS_URL, { maxRetriesPerRequest: null });
 const config = createRevelatorConfig(process.env);
 const authClient = new RevelatorAuthClient(config);
 const provider = new RevelatorProvider(config, authClient);
+const storage = createStorage(process.env);
+const ddex = ddexSettingsFromEnv(process.env);
 
 // Queues
 export const syncReleaseQueue = new Queue('sync-release', { connection });
@@ -27,7 +30,7 @@ const analyticsConcurrency = Number(process.env['WORKER_ANALYTICS_CONCURRENCY'] 
 // Workers
 const syncReleaseWorker = new Worker(
   'sync-release',
-  (job) => syncReleaseProcessor(job, prisma, provider),
+  (job) => syncReleaseProcessor(job, prisma, provider, storage, ddex),
   { connection, concurrency: syncConcurrency },
 );
 
@@ -53,6 +56,10 @@ for (const worker of [syncReleaseWorker, webhookWorker, analyticsWorker]) {
   });
 }
 
+syncReleaseWorker.on('failed', (job) => {
+  if (job) releaseFailedSubmit(job, prisma).catch((err) => console.error(`[Worker] Job ${job.id}: release not reopened:`, err));
+});
+
 // Graceful shutdown
 async function shutdown() {
   console.log('Shutting down workers...');
@@ -69,4 +76,4 @@ async function shutdown() {
 process.on('SIGTERM', shutdown);
 process.on('SIGINT', shutdown);
 
-console.log(`Worker started — Provider: revelator/${config.environment}, enabled=${config.enabled}`);
+console.log(`Worker started — DDEX sender=${ddex.sender.dpid || '(DDEX_SENDER_DPID missing)'} ${ddex.controlType}, storage=${storage.provider}`);

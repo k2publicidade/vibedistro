@@ -15,6 +15,7 @@ const config: Config = {
     '^@vibedistro/database$': '<rootDir>/../../../packages/database/src/generated',
     '^@vibedistro/config$': '<rootDir>/../../../packages/config/src',
     '^@vibedistro/config/(.*)$': '<rootDir>/../../../packages/config/src/$1',
+    '^@vibedistro/integrations$': '<rootDir>/../../../packages/integrations/src',
   },
 };
 

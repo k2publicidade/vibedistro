@@ -70,15 +70,15 @@ aws --endpoint-url=https://<ACCOUNT_ID>.r2.cloudflarestorage.com \
 
 ---
 
-## Passo 2 — Supabase migration
+## Passo 2 — Banco (Supabase)
 
-Seu `.env.production` ja tem `DATABASE_URL` apontando pra Supabase. Rode o
+Pegue a senha em Supabase -> Settings -> Database. Rode o
 schema push de onde voce estiver (sua maquina), apontando pro banco remoto:
 
 ```bash
 cd /caminho/para/vibedistro
 
-export DATABASE_URL='postgresql://postgres:Vibedistro%402026@db.esfswikxzujkojiiioui.supabase.co:5432/postgres'
+export DATABASE_URL='postgresql://postgres:<SENHA>@db.<REF>.supabase.co:5432/postgres'
 
 # Generate Prisma client (local)
 npx -w packages/database prisma generate
@@ -86,8 +86,9 @@ npx -w packages/database prisma generate
 # Push schema para Supabase (cria todas as tabelas)
 npx -w packages/database prisma db push --skip-generate
 
-# Seed inicial (cria primeiro tenant/usuario admin)
-npx -w packages/database prisma db seed
+# Seed: permissoes, papeis, tenant e admin. Fora do banco local a senha e
+# obrigatoria (12+ caracteres); rodar de novo troca a senha do admin.
+SEED_ADMIN_PASSWORD='<senha nova>' npm run db:seed
 ```
 
 **Verificar:** abra Supabase Dashboard -> Table Editor. Deve ver `User`,
@@ -106,8 +107,8 @@ Se aparecer `P1001: Cannot reach database`, confirme porta **5432**
 4. Render ira pedir os secrets `sync: false`. Preencha:
 
 ```
-DATABASE_URL               = postgresql://postgres:Vibedistro%402026@db.esfswikxzujkojiiioui.supabase.co:5432/postgres
-REDIS_URL                  = rediss://default:gQAAAAAAAYBuAAIncDI5OGU1YzJkNWUyNTY0ZGI1YjBhZmM2OTkwZjY4NGJjOHAyOTg0MTQ@more-camel-98414.upstash.io:6379
+DATABASE_URL               = postgresql://postgres:<SENHA>@db.<REF>.supabase.co:5432/postgres
+REDIS_URL                  = rediss://default:<TOKEN>@<HOST>.upstash.io:6379
 STORAGE_ENDPOINT           = https://<ACCOUNT_ID>.r2.cloudflarestorage.com
 STORAGE_ACCESS_KEY_ID      = <do passo 1>
 STORAGE_SECRET_ACCESS_KEY  = <do passo 1>
@@ -127,10 +128,14 @@ curl https://<seu-servico>.onrender.com/api/v1/health
 > Free tier da Render **dorme apos 15 min de inatividade**. Primeira chamada
 > apos idle demora ~30-60s pra cold start. E aceitavel pra homolog/demo.
 
-**Importante sem worker:** jobs BullMQ (sync release, webhook replay,
-analytics) **nao sao processados** neste setup. Releases vao ficar em
-`SUBMITTED` mas nao vao propagar pra Revelator ate voce ativar um worker
-($7/mes na Render). Para demo/validacao do fluxo web, esta ok.
+O blueprint cria tambem o **vibedistro-worker** (plano pago), que monta os
+pacotes DDEX. Preencha nele `DATABASE_URL`, `REDIS_URL`, `STORAGE_*` e
+`DDEX_SENDER_DPID` com os mesmos valores da API. Sem worker os lancamentos
+ficam em Enviado e nenhum pacote e montado.
+
+Na API preencha ainda `ISRC_REGISTRANT_PREFIX` (codigo de registrante, ex.
+`BRABC`). `DDEX_MESSAGE_CONTROL_TYPE` fica em `TestMessage` ate a loja aprovar
+os testes; ai vira `LiveMessage`.
 
 ---
 
@@ -156,9 +161,6 @@ vercel env add NEXT_PUBLIC_APP_URL production
 vercel env add NEXT_PUBLIC_APP_NAME production
 # Valor: VibeDistro
 
-vercel env add NEXT_PUBLIC_REVELATOR_ENVIRONMENT production
-# Valor: sandbox
-
 # Deploy producao
 vercel --prod
 ```
@@ -181,52 +183,22 @@ ALLOWED_ORIGINS=https://vibedistro.vercel.app,https://vibedistro-xxx.vercel.app
 
 ---
 
-## Passo 5 — Webhook Revelator (opcional nesta fase)
-
-So faz sentido **apos** ter um worker ativo, pois sem worker os webhooks
-entrariam na fila BullMQ e nunca processariam. Pule por enquanto.
-
-Quando ativar worker:
-
-1. Render -> `vibedistro-api` -> **Environment** -> copie o valor de
-   `REVELATOR_WEBHOOK_SECRET`.
-2. Dashboard Revelator sandbox -> Webhooks -> Add:
-   - URL: `https://<seu-servico>.onrender.com/api/v1/webhooks/revelator`
-   - Secret: colar o valor acima
-   - Eventos: marcar todos relevantes (release.status, royalty.report, ...)
-
----
-
-## Passo 6 — Smoke test end-to-end
+## Passo 5 — Conferir de ponta a ponta
 
 ```bash
-WEB=https://vibedistro.vercel.app          # ajustar se diferente
-API=https://<seu-servico>.onrender.com
-
-# 1. API viva
-curl -sS "$API/api/v1/health"
-
-# 2. Web carrega
-curl -sS -o /dev/null -w "%{http_code}\n" "$WEB/login"   # esperar 200
-
-# 3. Login (use credencial criada pelo seed — ver packages/database/prisma/seed.ts)
-curl -sS -X POST "$API/api/v1/auth/login" \
-  -H 'content-type: application/json' \
-  -d '{"email":"admin@vibedistro.com","password":"<senha-do-seed>"}'
+curl -sS "https://<seu-servico>.onrender.com/api/v1/health"
 ```
 
-Pelo browser:
+No navegador:
 
-1. Abra `$WEB/login` -> logue com o usuario do seed.
-2. `/dashboard` -> checar que carrega metricas zeradas sem erro.
-3. `/artists` -> **New Artist** -> criar "Teste Artista".
-4. `/releases/new` -> wizard:
-   - metadados -> cover upload (conferir bucket R2 recebeu o arquivo).
-   - tracks -> audio upload.
-   - submit -> release aparece em `/releases` com status `SUBMITTED`.
-5. `/integrations` -> conferir Revelator listado.
-
-Tudo verde? Deploy concluido.
+1. Entre com o admin do seed.
+2. **Entregas** -> "Preparacao da distribuidora": tudo deve estar Pronto, menos
+   o que depende da loja.
+3. **Lancamentos** -> Novo lancamento -> envie capa e masters -> preencha os
+   dados -> Mandar para revisao -> Aprovar -> Enviar para as lojas.
+4. Em ate um minuto o lancamento mostra "Pacote de teste pronto" e a mensagem
+   DDEX para baixar. No R2, o pacote fica em `deliveries/spotify/...`.
+5. **Equipe** -> Convidar pessoa -> copie o link e mande para ela.
 
 ---
 
@@ -239,16 +211,30 @@ Tudo verde? Deploy concluido.
 | CORS no browser | ALLOWED_ORIGINS nao inclui URL Vercel | Editar env na Render e redeploy |
 | 502/timeout primeira req | Render free dormindo | Esperar 60s, retry |
 | Upload 500 | R2 creds erradas | Re-conferir STORAGE_* na Render |
-| Login 401 sempre | Seed nao rodou ou senha trocada | Rerun `prisma db seed` |
+| Login 401 sempre | Seed nao rodou ou senha trocada | Rode o seed de novo com SEED_ADMIN_PASSWORD |
 
 ---
 
-## Resumo do estado pos-deploy
+## Credenciais
 
-- Web: `https://vibedistro.vercel.app`
-- API: `https://<servico>.onrender.com` (dorme apos idle — free)
-- DB: Supabase `esfswikxzujkojiiioui` (session 5432)
-- Redis: Upstash `more-camel-98414`
-- Storage: R2 bucket `vibedistro-assets`
-- Worker: **OFF** (jobs enfileirados nao processam)
-- Webhook Revelator: **nao configurado** (precisa worker)
+Nenhuma senha, token ou chave entra neste repositorio: ele e publico. As que ja
+apareceram em versoes antigas deste arquivo e do `DEPLOY.md` continuam no
+historico do git e precisam ser trocadas nos paineis (Supabase, Upstash,
+Revelator).
+
+---
+
+## Ambiente de demonstração
+
+Separado da produção, com dados fictícios. Só precisa de uma conta na Render: `render.demo.yaml` cria o site, a API com o worker, o banco e a fila. A Render permite um banco grátis e uma fila grátis por conta.
+
+1. Render → **New → Blueprint** → repositório `k2publicidade/vibedistro`.
+2. Escolha a branch que tem o arquivo e, em **Blueprint Path**, digite `render.demo.yaml`.
+3. Digite as duas senhas pedidas, com 12 caracteres ou mais: `SEED_ADMIN_PASSWORD` (sua, `admin@vibedistro.com`) e `DEMO_CLIENT_PASSWORD` (do cliente, `cliente@demo.vibedistro.com`).
+4. Confira o custo na tela e aplique.
+5. **Antes de alguém entrar**, confira se os endereços criados são `vibedistro-demo.onrender.com` (site) e `vibedistro-demo-api.onrender.com` (API). Se a Render criou outros, os nomes já eram de alguém: corrija `NEXT_PUBLIC_API_URL` e `ALLOWED_ORIGINS` e publique o site de novo, senão as senhas iriam para o servidor de outra pessoa.
+6. Quando o log da API mostrar `demo: pronto`, abra o site.
+
+- O site grátis dorme após 15 minutos sem uso: abra o link um pouco antes de mostrar.
+- O banco grátis expira em 30 dias. Para encerrar, exclua o Blueprint e os serviços dele.
+- Os identificadores DDEX e ISRC são fictícios. Nunca use este ambiente para entregar a uma loja.

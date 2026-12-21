@@ -31,7 +31,7 @@ export class TenantGuard implements CanActivate {
     const paramTenantId: string | undefined = request.params?.['tenantId'];
     if (paramTenantId && user.roleSlug !== 'super_admin') {
       if (paramTenantId !== user.tenantId) {
-        throw new ForbiddenException('Tenant access denied');
+        throw new ForbiddenException('Você não tem acesso a este selo.');
       }
     }
 

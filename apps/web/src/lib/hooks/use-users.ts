@@ -9,6 +9,8 @@ import {
 import { apiClient } from '../api-client';
 import type {
   User,
+  UserTenantRole,
+  Role,
   Invite,
   PaginatedResponse,
   PaginationParams,
@@ -21,9 +23,8 @@ export const userKeys = {
   all: ['users'] as const,
   lists: () => [...userKeys.all, 'list'] as const,
   list: (params: UserListParams) => [...userKeys.lists(), params] as const,
-  details: () => [...userKeys.all, 'detail'] as const,
-  detail: (id: string) => [...userKeys.details(), id] as const,
   invites: () => [...userKeys.all, 'invites'] as const,
+  roles: () => [...userKeys.all, 'roles'] as const,
 };
 
 // ---- Params ----
@@ -50,26 +51,20 @@ export function useUsers(
   });
 }
 
-export function useUser(
-  id: string,
-  options?: Omit<UseQueryOptions<User>, 'queryKey' | 'queryFn'>,
-) {
+export function useInvites() {
   return useQuery({
-    queryKey: userKeys.detail(id),
-    queryFn: () => apiClient.get<User>(`/users/${id}`, getToken()),
-    enabled: !!id,
-    ...options,
+    queryKey: userKeys.invites(),
+    queryFn: async () =>
+      (await apiClient.get<{ data: Invite[] }>('/users/invites', getToken())).data,
   });
 }
 
-export function useInvites(
-  options?: Omit<UseQueryOptions<Invite[]>, 'queryKey' | 'queryFn'>,
-) {
+/** Roles that exist in this tenant. */
+export function useRoles() {
   return useQuery({
-    queryKey: userKeys.invites(),
+    queryKey: userKeys.roles(),
     queryFn: () =>
-      apiClient.get<Invite[]>('/users/invites', getToken()),
-    ...options,
+      apiClient.get<Pick<Role, 'id' | 'name' | 'slug'>[]>('/users/roles', getToken()),
   });
 }
 
@@ -90,7 +85,7 @@ export function useCancelInvite() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (id: string) =>
-      apiClient.delete<void>(`/users/invites/${id}`, getToken()),
+      apiClient.delete<{ deleted: true }>(`/users/invites/${id}`, getToken()),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: userKeys.invites() });
     },
@@ -101,10 +96,7 @@ export function useUpdateUserRole() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: ({ id, roleId }: { id: string; roleId: string }) =>
-      apiClient.patch<User>(`/users/${id}/role`, { roleId }, getToken()),
-    onSuccess: (_data, variables) => {
-      qc.invalidateQueries({ queryKey: userKeys.lists() });
-      qc.invalidateQueries({ queryKey: userKeys.detail(variables.id) });
-    },
+      apiClient.patch<UserTenantRole>(`/users/${id}/role`, { roleId }, getToken()),
+    onSuccess: () => qc.invalidateQueries({ queryKey: userKeys.lists() }),
   });
 }

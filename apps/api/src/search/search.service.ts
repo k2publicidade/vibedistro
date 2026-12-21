@@ -42,9 +42,9 @@ export class SearchService {
         where: {
           tenantId,
           deletedAt: null,
-          title: { contains: term, mode: 'insensitive' },
+          OR: [{ title: { contains: term, mode: 'insensitive' } }, { isrc: { contains: term, mode: 'insensitive' } }],
         },
-        select: { id: true, title: true, isrc: true },
+        select: { id: true, title: true, isrc: true, releaseTracks: { select: { releaseId: true }, take: 1 } },
         take: limit,
       }),
       this.prisma.ticket.findMany({
@@ -58,6 +58,11 @@ export class SearchService {
       }),
     ]);
 
-    return { artists, releases, tracks, tickets };
+    return {
+      artists,
+      releases,
+      tracks: tracks.map(({ releaseTracks, ...t }) => ({ ...t, releaseId: releaseTracks[0]?.releaseId ?? null })),
+      tickets,
+    };
   }
 }

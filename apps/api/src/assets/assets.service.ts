@@ -1,37 +1,21 @@
-import { Injectable, NotFoundException, BadRequestException, Logger } from '@nestjs/common';
+import { Injectable, NotFoundException, BadRequestException, Logger, Inject } from '@nestjs/common';
 import * as crypto from 'crypto';
+import sharp = require('sharp');
+import { storageKeyFor, type Storage } from '@vibedistro/integrations';
 import { PrismaService } from '../database/prisma.service';
-import { ProviderRegistryService } from '../integrations/provider-registry.service';
-import { MemoryBufferService } from './memory-buffer.service';
-import type { AssetType, AssetProcessingStatus } from '@vibedistro/database';
+import type { AssetType } from '@vibedistro/database';
+import { audioProblems, coverProblems, inspectAudio, inspectImage } from './media-inspect';
 
-const ALLOWED_AUDIO_MIMES = [
-  'audio/wav', 'audio/x-wav', 'audio/flac', 'audio/x-flac',
-  'audio/mpeg', 'audio/mp3', 'audio/aac', 'audio/aiff', 'audio/x-aiff',
-];
+export const STORAGE = Symbol('STORAGE');
 
-const ALLOWED_IMAGE_MIMES = [
-  'image/jpeg', 'image/png', 'image/webp',
-];
-
-const MAX_AUDIO_SIZE = 200 * 1024 * 1024; // 200MB
+/** Uploads are held in memory: lower MAX_AUDIO_MB on a small server. */
+export const MAX_AUDIO_MB = Number(process.env['MAX_AUDIO_MB'] ?? 200);
+const MAX_AUDIO_SIZE = MAX_AUDIO_MB * 1024 * 1024;
 const MAX_IMAGE_SIZE = 20 * 1024 * 1024;  // 20MB
 
-function detectAudioFormat(mime: string) {
-  if (mime.includes('wav')) return 'WAV';
-  if (mime.includes('flac')) return 'FLAC';
-  if (mime.includes('mpeg') || mime.includes('mp3')) return 'MP3';
-  if (mime.includes('aac')) return 'AAC';
-  if (mime.includes('aiff')) return 'AIFF';
-  return null;
-}
-
-function detectImageFormat(mime: string) {
-  if (mime.includes('jpeg') || mime.includes('jpg')) return 'JPEG';
-  if (mime.includes('png')) return 'PNG';
-  if (mime.includes('webp')) return 'WEBP';
-  return null;
-}
+const MIME_BY_FORMAT: Record<string, string> = {
+  WAV: 'audio/wav', FLAC: 'audio/flac', JPEG: 'image/jpeg', PNG: 'image/png',
+};
 
 @Injectable()
 export class AssetsService {
@@ -39,8 +23,7 @@ export class AssetsService {
 
   constructor(
     private readonly prisma: PrismaService,
-    private readonly providerRegistry: ProviderRegistryService,
-    private readonly memoryBuffer: MemoryBufferService,
+    @Inject(STORAGE) private readonly storage: Storage,
   ) {}
 
   async upload(
@@ -49,71 +32,68 @@ export class AssetsService {
     assetType: 'AUDIO' | 'COVER_ART' | 'ARTIST_PHOTO' | 'DOCUMENT',
     file: Express.Multer.File,
   ) {
-    // Validate
+    if (!file?.buffer) throw new BadRequestException('Nenhum arquivo enviado.');
+
+    let format: string;
+    let specs: Record<string, number | string | null> = {};
+
     if (assetType === 'AUDIO') {
-      if (!ALLOWED_AUDIO_MIMES.includes(file.mimetype)) {
-        throw new BadRequestException(`Formato de audio nao suportado: ${file.mimetype}. Use WAV, FLAC, MP3, AAC ou AIFF.`);
-      }
-      if (file.size > MAX_AUDIO_SIZE) {
-        throw new BadRequestException('Arquivo de audio excede 200MB.');
-      }
+      if (file.size > MAX_AUDIO_SIZE) throw new BadRequestException(`O áudio passa de ${MAX_AUDIO_MB} MB.`);
+      const info = inspectAudio(file.buffer);
+      const problems = audioProblems(info);
+      if (problems.length) throw new BadRequestException(problems.join(' '));
+      format = info!.format;
+      specs = {
+        audioFormat: info!.format,
+        sampleRate: info!.sampleRate,
+        bitDepth: info!.bitDepth,
+        channels: info!.channels,
+        durationMs: info!.durationMs,
+      };
     } else if (assetType === 'COVER_ART' || assetType === 'ARTIST_PHOTO') {
-      if (!ALLOWED_IMAGE_MIMES.includes(file.mimetype)) {
-        throw new BadRequestException(`Formato de imagem nao suportado: ${file.mimetype}. Use JPEG, PNG ou WebP.`);
-      }
-      if (file.size > MAX_IMAGE_SIZE) {
-        throw new BadRequestException('Imagem excede 20MB.');
-      }
-    } else if (assetType === 'DOCUMENT') {
-      throw new BadRequestException('Upload de documentos ainda nao suportado (Revelator nao expoe endpoint).');
+      if (file.size > MAX_IMAGE_SIZE) throw new BadRequestException('A imagem passa de 20 MB.');
+      const info = inspectImage(file.buffer);
+      const problems = assetType === 'COVER_ART'
+        ? coverProblems(info)
+        : info ? [] : ['Imagem inválida. Envie JPEG ou PNG.'];
+      if (problems.length) throw new BadRequestException(problems.join(' '));
+      format = info!.format;
+      specs = {
+        imageFormat: info!.format,
+        widthPx: info!.width,
+        heightPx: info!.height,
+        colorProfileIcc: info!.icc ? (info!.icc.srgb ? 'sRGB' : 'other') : null,
+      };
+    } else {
+      throw new BadRequestException('Upload de documentos ainda não é aceito.');
     }
 
-    const provider = this.providerRegistry.getDefaultProvider();
     const checksum = crypto.createHash('sha256').update(file.buffer).digest('hex');
+    const id = crypto.randomUUID();
+    const storageKey = storageKeyFor(tenantId, assetType.toLowerCase(), id, file.originalname);
+    const mimeType = MIME_BY_FORMAT[format]!;
 
-    // Stream to Revelator (pass-through). Provider returns the fileId we persist.
-    let fileId: string;
-    try {
-      if (assetType === 'AUDIO') {
-        const ref = await provider.uploadAudio(file.buffer, file.originalname, file.mimetype);
-        fileId = ref.fileId;
-      } else {
-        const isCover = assetType === 'COVER_ART';
-        const ref = await provider.uploadImage(file.buffer, file.originalname, file.mimetype, isCover);
-        fileId = ref.fileId;
-      }
-    } catch (err) {
-      const message = err instanceof Error ? err.message : 'Unknown error';
-      this.logger.error(`Revelator upload failed (${assetType}, ${file.originalname}): ${message}`);
-      throw new BadRequestException(`Falha no upload ao Revelator: ${message}`);
-    }
+    await this.storage.put(storageKey, file.buffer, mimeType);
 
-    // Create DB record — storageKey is the Revelator fileId
     const asset = await this.prisma.asset.create({
       data: {
         tenantId,
         uploadedById: userId,
         assetType: assetType as AssetType,
-        processingStatus: 'COMPLETED' as AssetProcessingStatus,
-        storageKey: fileId,
-        storageProvider: 'revelator',
-        storageBucket: `revelator-${provider.environment}`,
+        processingStatus: 'COMPLETED',
+        storageKey,
+        storageProvider: this.storage.provider,
+        storageBucket: this.storage.bucket,
         originalFilename: file.originalname,
-        mimeType: file.mimetype,
+        mimeType,
         fileSizeBytes: BigInt(file.size),
         checksum,
-        audioFormat: assetType === 'AUDIO' ? detectAudioFormat(file.mimetype) as any : null,
-        imageFormat: (assetType === 'COVER_ART' || assetType === 'ARTIST_PHOTO')
-          ? detectImageFormat(file.mimetype) as any : null,
         processedAt: new Date(),
+        ...(specs as object),
       },
     });
 
-    // Hold a short-lived copy in memory so the wizard can render preview/thumbnail.
-    // Revelator does not publicly document a GET endpoint — this is the preview window.
-    this.memoryBuffer.set(asset.id, file.buffer, file.mimetype, file.originalname);
-
-    this.logger.log(`Asset uploaded: ${asset.id} → revelator fileId=${fileId} (${assetType}, ${file.originalname}, ${file.size}B)`);
+    this.logger.log(`Asset uploaded: ${asset.id} → ${storageKey} (${assetType}, ${file.size}B)`);
 
     return {
       id: asset.id,
@@ -130,7 +110,7 @@ export class AssetsService {
     const asset = await this.prisma.asset.findFirst({
       where: { id, tenantId, deletedAt: null },
     });
-    if (!asset) throw new NotFoundException('Asset nao encontrado');
+    if (!asset) throw new NotFoundException('Arquivo não encontrado.');
     return {
       ...asset,
       fileSizeBytes: Number(asset.fileSizeBytes),
@@ -138,33 +118,28 @@ export class AssetsService {
   }
 
   async getFileStream(tenantId: string, id: string) {
-    const asset = await this.prisma.asset.findFirst({
-      where: { id, tenantId, deletedAt: null },
-    });
-    if (!asset) throw new NotFoundException('Asset nao encontrado');
-
-    const cached = this.memoryBuffer.getStream(asset.id);
-    if (!cached) {
-      throw new NotFoundException(
-        'Preview expirou (30min). O arquivo ja foi enviado ao Revelator e nao pode ser baixado de volta.',
-      );
-    }
+    const asset = await this.findOne(tenantId, id);
     return {
-      stream: cached.stream,
-      mimeType: cached.mimeType,
-      filename: cached.filename,
+      stream: await this.storage.getStream(asset.storageKey),
+      mimeType: asset.mimeType,
+      filename: asset.originalFilename,
     };
   }
 
+  /** Covers are up to 10000 px; lists only need a small JPEG. */
+  async getThumbnail(tenantId: string, id: string): Promise<Buffer> {
+    const asset = await this.findOne(tenantId, id);
+    if (!asset.mimeType.startsWith('image/')) throw new BadRequestException('Este arquivo não é uma imagem.');
+    const chunks: Buffer[] = [];
+    for await (const chunk of await this.storage.getStream(asset.storageKey)) chunks.push(chunk as Buffer);
+    return sharp(Buffer.concat(chunks)).resize(640, 640, { fit: 'cover' }).jpeg({ quality: 82 }).toBuffer();
+  }
+
   async delete(tenantId: string, id: string) {
-    const asset = await this.prisma.asset.findFirst({
-      where: { id, tenantId, deletedAt: null },
-    });
-    if (!asset) throw new NotFoundException('Asset nao encontrado');
-
-    // Drop the preview buffer; the file stays in Revelator (they don't document a delete endpoint).
-    this.memoryBuffer.delete(id);
-
+    await this.findOne(tenantId, id);
+    const used = await this.prisma.asset.count({ where: { id, OR: [{ releaseAsCover: { isNot: null } }, { trackAsAudio: { isNot: null } }] } });
+    if (used) throw new BadRequestException('Este arquivo está em uso em um lançamento. Troque o arquivo lá.');
+    // Soft delete only: the stored master may already have been delivered to DSPs.
     await this.prisma.asset.update({
       where: { id },
       data: { deletedAt: new Date() },

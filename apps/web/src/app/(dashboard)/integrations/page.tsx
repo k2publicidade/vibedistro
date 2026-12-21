@@ -1,545 +1,125 @@
 'use client';
 
 import { useState } from 'react';
-import {
-  CheckCircle,
-  XCircle,
-  RefreshCw,
-  Clock,
-  AlertTriangle,
-  ExternalLink,
-  ChevronLeft,
-  ChevronRight,
-  Activity,
-  Database,
-  Webhook,
-} from 'lucide-react';
-import { cn } from '@/lib/cn';
+import Link from 'next/link';
+import { useCurrentUser } from '@/lib/hooks/use-current-user';
+import { useDeliveries, useReadiness, type Readiness } from '@/lib/hooks/use-integrations';
+import { PageHeader } from '@/components/layout/page-header';
+import { EmptyState, ErrorState, Pagination } from '@/components/layout/list-states';
+import { Cover } from '@/components/release/cover';
+import { DeliveryLine } from '@/components/release/delivery-line';
+import { StatusWave } from '@/components/release/status-wave';
 import { Skeleton } from '@/components/ui/skeleton';
-import { Button } from '@/components/ui/button';
-import { Badge } from '@/components/ui/badge';
-import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
-import {
-  useIntegrationStatus,
-  useIntegrationHealth,
-  useSyncHistory,
-  useFailedWebhooks,
-  useExternalMappings,
-  useTriggerSync,
-  useRetryWebhook,
-} from '@/lib/hooks/use-integrations';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 
-// ---- Helpers ----
-
-const SYNC_STATUS: Record<
-  string,
-  { label: string; className: string }
-> = {
-  completed: {
-    label: 'Concluido',
-    className: 'bg-emerald-500/10 text-emerald-500 border-emerald-500/20',
+const SETUP: { ok: (r: Readiness) => boolean; title: string; todo: string; done: string }[] = [
+  {
+    ok: (r) => r.dpid,
+    title: 'Identidade DDEX (DPID)',
+    todo: 'Peça o DPID em dpid.ddex.net e configure DDEX_SENDER_DPID na API e no worker. Sem ele nenhum pacote é montado.',
+    done: 'Configurada. As lojas identificam a VibeDistro por ela.',
   },
-  running: {
-    label: 'Em progresso',
-    className: 'bg-blue-500/10 text-blue-500 border-blue-500/20',
+  {
+    ok: (r) => r.isrcPrefix,
+    title: 'Código de registrante ISRC',
+    todo: 'Peça o código à Pró-Música Brasil e configure ISRC_REGISTRANT_PREFIX. Até lá, o ISRC de cada faixa é digitado à mão.',
+    done: 'Configurado. Faixas novas recebem ISRC sozinhas.',
   },
-  failed: {
-    label: 'Falhou',
-    className: 'bg-red-500/10 text-red-500 border-red-500/20',
+  {
+    ok: (r) => r.sharedStorage,
+    title: 'Armazenamento dos masters',
+    todo: 'Os arquivos estão no disco do servidor. Configure o R2 ou S3 para o worker enxergar os mesmos arquivos.',
+    done: 'Na nuvem, visível para a API e para o worker.',
   },
-  pending: {
-    label: 'Pendente',
-    className: 'bg-yellow-500/10 text-yellow-500 border-yellow-500/20',
+  {
+    ok: () => false, // no store has given us delivery access yet
+    title: 'Acesso de entrega das lojas',
+    todo: 'O pacote de cada loja já é montado e fica guardado. O envio automático entra quando a loja liberar o endereço e a chave de acesso no credenciamento.',
+    done: '',
   },
-};
+  {
+    ok: (r) => r.live,
+    title: 'Mensagens de produção',
+    todo: 'Os pacotes saem marcados como teste. Mude DDEX_MESSAGE_CONTROL_TYPE para LiveMessage quando a loja aprovar os testes.',
+    done: 'Ligadas. O que for enviado vale como lançamento de verdade.',
+  },
+];
 
-function formatDateTime(dateStr: string | null): string {
-  if (!dateStr) return '—';
-  return new Intl.DateTimeFormat('pt-BR', {
-    day: '2-digit',
-    month: 'short',
-    hour: '2-digit',
-    minute: '2-digit',
-  }).format(new Date(dateStr));
-}
-
-// ---- Page ----
-
-export default function IntegrationsPage() {
-  const [webhookPage, setWebhookPage] = useState(1);
-  const [mappingPage, setMappingPage] = useState(1);
-
-  const status = useIntegrationStatus();
-  const health = useIntegrationHealth();
-  const syncHistory = useSyncHistory();
-  const failedWebhooks = useFailedWebhooks({ page: webhookPage, perPage: 10 });
-  const mappings = useExternalMappings({ page: mappingPage, perPage: 10 });
-  const triggerSync = useTriggerSync();
-  const retryWebhook = useRetryWebhook();
-
-  const statusData = status.data;
-  const healthData = health.data;
-  const syncData = syncHistory.data?.data ?? [];
-  const webhooksData = failedWebhooks.data?.data ?? [];
-  const webhooksMeta = failedWebhooks.data?.meta;
-  const mappingsData = mappings.data?.data ?? [];
-  const mappingsMeta = mappings.data?.meta;
-
-  const isConnected = statusData?.connected ?? false;
+export default function DeliveriesPage() {
+  const [page, setPage] = useState(1);
+  const platform = useCurrentUser()?.roleSlug === 'super_admin'; // a label cannot act on the distributor's setup
+  const deliveries = useDeliveries(page);
+  const readiness = useReadiness();
+  const stores = readiness.data?.stores ?? [];
 
   return (
-    <div className="space-y-6">
-      {/* Header */}
-      <div>
-        <h1 className="text-2xl font-bold tracking-tight">Integracoes</h1>
-        <p className="text-sm text-muted-foreground mt-1">
-          Gerencie conexoes com a Revelator e sincronizacao de dados
-        </p>
-      </div>
+    <>
+      <PageHeader title="Entregas" count={deliveries.data?.meta.total} description={platform ? 'Os pacotes montados para cada loja e o que falta para a distribuidora operar.' : 'Os pacotes montados para cada loja.'} />
 
-      {/* Connection Status Card */}
-      <div className="card-elevated rounded-xl p-6">
-        {status.isLoading ? (
-          <div className="flex items-center gap-4">
-            <Skeleton className="w-12 h-12 rounded-full" />
-            <div className="space-y-2">
-              <Skeleton className="h-5 w-32" />
-              <Skeleton className="h-3 w-48" />
-            </div>
-          </div>
-        ) : (
-          <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
-            <div className="flex items-center gap-4">
-              <div
-                className={cn(
-                  'w-12 h-12 rounded-full flex items-center justify-center',
-                  isConnected ? 'bg-emerald-500/10' : 'bg-red-500/10',
-                )}
-              >
-                {isConnected ? (
-                  <CheckCircle className="h-6 w-6 text-emerald-500" />
-                ) : (
-                  <XCircle className="h-6 w-6 text-red-500" />
-                )}
-              </div>
-              <div>
-                <div className="flex items-center gap-2">
-                  <h3 className="font-semibold">Revelator API</h3>
-                  <Badge
-                    variant="outline"
-                    className={cn(
-                      'text-[10px]',
-                      isConnected
-                        ? 'bg-emerald-500/10 text-emerald-500 border-emerald-500/20'
-                        : 'bg-red-500/10 text-red-500 border-red-500/20',
+      {deliveries.isError ? (
+        <ErrorState error={deliveries.error} onRetry={deliveries.refetch} />
+      ) : deliveries.isLoading ? (
+        <Skeleton className="h-48 w-full" />
+      ) : !deliveries.data?.data.length ? (
+        <EmptyState title="Nenhuma entrega ainda" description="Quando um lançamento aprovado é enviado para as lojas, o pacote de cada uma aparece aqui." />
+      ) : (
+        <Table>
+          <TableHeader>
+            <TableRow className="hover:bg-transparent">
+              <TableHead>Lançamento</TableHead>
+              <TableHead>Loja</TableHead>
+              <TableHead className="hidden sm:table-cell">Pacote</TableHead>
+              <TableHead className="hidden w-56 md:table-cell">Status</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {deliveries.data.data.map((d) => {
+              const store = d.provider.replace('ddex:', '');
+              return (
+                <TableRow key={d.id}>
+                  <TableCell>
+                    {d.release && (
+                      <Link href={`/releases/${d.release.id}`} className="flex items-center gap-4">
+                        <Cover assetId={d.release.coverAssetId} title={d.release.title} className="w-14" />
+                        <span className="min-w-0">
+                          <span className="block text-base font-medium">{d.release.title}</span>
+                          <span className="block text-muted-foreground">{d.release.artist.stageName}</span>
+                        </span>
+                      </Link>
                     )}
-                  >
-                    {isConnected ? 'Conectado' : 'Desconectado'}
-                  </Badge>
-                  {statusData?.environment && (
-                    <Badge variant="outline" className="text-[10px]">
-                      {statusData.environment}
-                    </Badge>
-                  )}
-                </div>
-                <div className="flex items-center gap-4 mt-1 text-xs text-muted-foreground">
-                  {healthData && (
-                    <span className="flex items-center gap-1">
-                      <Activity className="h-3 w-3" />
-                      Latencia: {healthData.latency}ms
-                    </span>
-                  )}
-                  {statusData?.lastSync && (
-                    <span className="flex items-center gap-1">
-                      <Clock className="h-3 w-3" />
-                      Ultimo sync: {formatDateTime(statusData.lastSync)}
-                    </span>
-                  )}
-                  {statusData?.pendingJobs != null && statusData.pendingJobs > 0 && (
-                    <span className="flex items-center gap-1 text-yellow-500">
-                      <AlertTriangle className="h-3 w-3" />
-                      {statusData.pendingJobs} jobs pendentes
-                    </span>
-                  )}
-                </div>
-              </div>
-            </div>
+                  </TableCell>
+                  <TableCell>{stores.find((s) => s.id === store)?.name ?? store}</TableCell>
+                  <TableCell className="hidden sm:table-cell"><DeliveryLine delivery={d} filename={`${d.release?.upc ?? d.id}.xml`} /></TableCell>
+                  <TableCell className="hidden md:table-cell">{d.release && <StatusWave status={d.release.status} />}</TableCell>
+                </TableRow>
+              );
+            })}
+          </TableBody>
+        </Table>
+      )}
+      <Pagination meta={deliveries.data?.meta} onPage={setPage} />
 
-            <Button
-              size="sm"
-              variant="outline"
-              className="gap-1.5"
-              disabled={triggerSync.isPending}
-              onClick={() => triggerSync.mutate('full')}
-            >
-              <RefreshCw
-                className={cn('h-3.5 w-3.5', triggerSync.isPending && 'animate-spin')}
-              />
-              Sync Completo
-            </Button>
-          </div>
+      {platform && <section aria-labelledby="setup" className="pt-16">
+        <h2 id="setup" className="text-3xl font-semibold tracking-[-0.03em]">Preparação da distribuidora</h2>
+        {readiness.isError ? (
+          <ErrorState error={readiness.error} onRetry={readiness.refetch} />
+        ) : !readiness.data ? (
+          <Skeleton className="mt-5 h-64 w-full" />
+        ) : (
+          <dl className="mt-5 border-t">
+            {SETUP.map(({ ok, title, todo, done }) => {
+              const ready = ok(readiness.data);
+              return (
+                <div key={title} className="grid gap-x-8 gap-y-1 border-b py-5 md:grid-cols-[18rem_7rem_1fr]">
+                  <dt className="text-lg font-medium">{title}</dt>
+                  <dd className={ready ? 'text-muted-foreground' : 'text-destructive'}>{ready ? 'Pronto' : 'Falta'}</dd>
+                  <dd className="max-w-[70ch] text-muted-foreground">{ready ? done : todo}</dd>
+                </div>
+              );
+            })}
+          </dl>
         )}
-      </div>
-
-      {/* Sync Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-        {['artists', 'releases', 'royalties'].map((type) => {
-          const last = syncData.find((s) => s.type === type);
-          const fallback = { label: 'Pendente', className: 'bg-yellow-500/10 text-yellow-500 border-yellow-500/20' };
-          const cfg = last
-            ? (SYNC_STATUS[last.status] ?? fallback)
-            : fallback;
-
-          return (
-            <div key={type} className="card-elevated rounded-xl p-4">
-              <div className="flex items-center justify-between mb-3">
-                <div className="flex items-center gap-2">
-                  <Database className="h-4 w-4 text-muted-foreground" />
-                  <span className="text-sm font-medium capitalize">{type}</span>
-                </div>
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  className="h-7 gap-1 text-xs"
-                  disabled={triggerSync.isPending}
-                  onClick={() => triggerSync.mutate(type)}
-                >
-                  <RefreshCw
-                    className={cn('h-3 w-3', triggerSync.isPending && 'animate-spin')}
-                  />
-                  Sync
-                </Button>
-              </div>
-              {!last ? (
-                <p className="text-xs text-muted-foreground">Nenhum sync registrado</p>
-              ) : (
-                <div className="space-y-1.5">
-                  <Badge variant="outline" className={cn('text-[10px]', cfg.className)}>
-                    {cfg.label}
-                  </Badge>
-                  <p className="text-xs text-muted-foreground">
-                    {last.entitiesProcessed} entidades • {last.errors} erros
-                  </p>
-                  <p className="text-[10px] text-muted-foreground/60">
-                    {formatDateTime(last.completedAt ?? last.startedAt)}
-                  </p>
-                </div>
-              )}
-            </div>
-          );
-        })}
-      </div>
-
-      {/* Tabs */}
-      <Tabs defaultValue="history" className="space-y-4">
-        <TabsList>
-          <TabsTrigger value="history" className="gap-1.5">
-            <Clock className="h-3.5 w-3.5" />
-            Historico Sync
-          </TabsTrigger>
-          <TabsTrigger value="webhooks" className="gap-1.5">
-            <Webhook className="h-3.5 w-3.5" />
-            Webhooks Falhos
-            {webhooksMeta?.total != null && webhooksMeta.total > 0 && (
-              <span className="ml-1 text-xs text-red-400">
-                ({webhooksMeta.total})
-              </span>
-            )}
-          </TabsTrigger>
-          <TabsTrigger value="mappings" className="gap-1.5">
-            <ExternalLink className="h-3.5 w-3.5" />
-            Mapeamentos
-          </TabsTrigger>
-        </TabsList>
-
-        {/* Sync History */}
-        <TabsContent value="history">
-          <div className="card-elevated rounded-xl">
-            {syncHistory.isLoading ? (
-              <div className="p-5 space-y-3">
-                {Array.from({ length: 5 }).map((_, i) => (
-                  <Skeleton key={i} className="h-10 w-full" />
-                ))}
-              </div>
-            ) : syncData.length === 0 ? (
-              <div className="flex flex-col items-center justify-center py-16">
-                <Clock className="h-8 w-8 text-muted-foreground mb-2" />
-                <p className="text-sm text-muted-foreground">Nenhum sync registrado</p>
-              </div>
-            ) : (
-              <div className="overflow-auto">
-                <table className="w-full text-sm">
-                  <thead>
-                    <tr className="border-b border-border">
-                      <th className="text-left text-xs font-medium text-muted-foreground p-4">
-                        Tipo
-                      </th>
-                      <th className="text-left text-xs font-medium text-muted-foreground p-4">
-                        Status
-                      </th>
-                      <th className="text-left text-xs font-medium text-muted-foreground p-4 hidden sm:table-cell">
-                        Entidades
-                      </th>
-                      <th className="text-left text-xs font-medium text-muted-foreground p-4 hidden sm:table-cell">
-                        Erros
-                      </th>
-                      <th className="text-left text-xs font-medium text-muted-foreground p-4 hidden md:table-cell">
-                        Inicio
-                      </th>
-                      <th className="text-left text-xs font-medium text-muted-foreground p-4 hidden md:table-cell">
-                        Fim
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {syncData.map((record) => {
-                      const cfg =
-                        SYNC_STATUS[record.status] ?? SYNC_STATUS['pending'] ?? { label: 'Pendente', className: 'bg-yellow-500/10 text-yellow-500 border-yellow-500/20' };
-                      return (
-                        <tr
-                          key={record.id}
-                          className="border-b border-border/50 last:border-0 hover:bg-secondary/50 transition-colors"
-                        >
-                          <td className="p-4 font-medium capitalize">
-                            {record.type}
-                          </td>
-                          <td className="p-4">
-                            <Badge
-                              variant="outline"
-                              className={cn('text-[10px]', cfg.className)}
-                            >
-                              {cfg.label}
-                            </Badge>
-                          </td>
-                          <td className="p-4 hidden sm:table-cell text-muted-foreground">
-                            {record.entitiesProcessed}
-                          </td>
-                          <td className="p-4 hidden sm:table-cell">
-                            <span
-                              className={
-                                record.errors > 0
-                                  ? 'text-red-400'
-                                  : 'text-muted-foreground'
-                              }
-                            >
-                              {record.errors}
-                            </span>
-                          </td>
-                          <td className="p-4 hidden md:table-cell text-xs text-muted-foreground">
-                            {formatDateTime(record.startedAt)}
-                          </td>
-                          <td className="p-4 hidden md:table-cell text-xs text-muted-foreground">
-                            {formatDateTime(record.completedAt)}
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </div>
-        </TabsContent>
-
-        {/* Failed Webhooks */}
-        <TabsContent value="webhooks">
-          <div className="card-elevated rounded-xl">
-            {failedWebhooks.isLoading ? (
-              <div className="p-5 space-y-3">
-                {Array.from({ length: 5 }).map((_, i) => (
-                  <Skeleton key={i} className="h-10 w-full" />
-                ))}
-              </div>
-            ) : webhooksData.length === 0 ? (
-              <div className="flex flex-col items-center justify-center py-16">
-                <CheckCircle className="h-8 w-8 text-emerald-500 mb-2" />
-                <p className="text-sm text-muted-foreground">
-                  Nenhum webhook com falha
-                </p>
-              </div>
-            ) : (
-              <div className="overflow-auto">
-                <table className="w-full text-sm">
-                  <thead>
-                    <tr className="border-b border-border">
-                      <th className="text-left text-xs font-medium text-muted-foreground p-4">
-                        Evento
-                      </th>
-                      <th className="text-left text-xs font-medium text-muted-foreground p-4 hidden sm:table-cell">
-                        Tentativas
-                      </th>
-                      <th className="text-left text-xs font-medium text-muted-foreground p-4 hidden md:table-cell">
-                        Erro
-                      </th>
-                      <th className="text-left text-xs font-medium text-muted-foreground p-4 hidden md:table-cell">
-                        Data
-                      </th>
-                      <th className="text-right text-xs font-medium text-muted-foreground p-4">
-                        Acoes
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {webhooksData.map((wh) => (
-                      <tr
-                        key={wh.id}
-                        className="border-b border-border/50 last:border-0 hover:bg-secondary/50 transition-colors"
-                      >
-                        <td className="p-4 font-medium text-sm">
-                          {wh.eventType}
-                        </td>
-                        <td className="p-4 hidden sm:table-cell text-muted-foreground">
-                          {wh.attempts}/{wh.maxAttempts}
-                        </td>
-                        <td className="p-4 hidden md:table-cell text-xs text-red-400 truncate max-w-[200px]">
-                          {wh.failureReason ?? '—'}
-                        </td>
-                        <td className="p-4 hidden md:table-cell text-xs text-muted-foreground">
-                          {formatDateTime(wh.createdAt)}
-                        </td>
-                        <td className="p-4 text-right">
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            className="h-7 gap-1 text-xs"
-                            onClick={() => retryWebhook.mutate(wh.id)}
-                            disabled={retryWebhook.isPending}
-                          >
-                            <RefreshCw className="h-3 w-3" />
-                            Retry
-                          </Button>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-
-            {webhooksMeta && webhooksMeta.totalPages > 1 && (
-              <div className="flex items-center justify-between p-4 border-t border-border">
-                <p className="text-xs text-muted-foreground">
-                  Pagina {webhooksMeta.page} de {webhooksMeta.totalPages}
-                </p>
-                <div className="flex gap-2">
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    disabled={webhookPage <= 1}
-                    onClick={() => setWebhookPage((p) => Math.max(1, p - 1))}
-                    className="gap-1"
-                  >
-                    <ChevronLeft className="h-4 w-4" />
-                    Anterior
-                  </Button>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    disabled={webhookPage >= webhooksMeta.totalPages}
-                    onClick={() => setWebhookPage((p) => p + 1)}
-                    className="gap-1"
-                  >
-                    Proximo
-                    <ChevronRight className="h-4 w-4" />
-                  </Button>
-                </div>
-              </div>
-            )}
-          </div>
-        </TabsContent>
-
-        {/* Mappings */}
-        <TabsContent value="mappings">
-          <div className="card-elevated rounded-xl">
-            {mappings.isLoading ? (
-              <div className="p-5 space-y-3">
-                {Array.from({ length: 5 }).map((_, i) => (
-                  <Skeleton key={i} className="h-10 w-full" />
-                ))}
-              </div>
-            ) : mappingsData.length === 0 ? (
-              <div className="flex flex-col items-center justify-center py-16">
-                <ExternalLink className="h-8 w-8 text-muted-foreground mb-2" />
-                <p className="text-sm text-muted-foreground">
-                  Nenhum mapeamento externo
-                </p>
-              </div>
-            ) : (
-              <div className="overflow-auto">
-                <table className="w-full text-sm">
-                  <thead>
-                    <tr className="border-b border-border">
-                      <th className="text-left text-xs font-medium text-muted-foreground p-4">
-                        Entidade
-                      </th>
-                      <th className="text-left text-xs font-medium text-muted-foreground p-4">
-                        ID Externo
-                      </th>
-                      <th className="text-left text-xs font-medium text-muted-foreground p-4 hidden sm:table-cell">
-                        Status Sync
-                      </th>
-                      <th className="text-left text-xs font-medium text-muted-foreground p-4 hidden md:table-cell">
-                        Ultimo Sync
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {mappingsData.map((m) => (
-                      <tr
-                        key={m.id}
-                        className="border-b border-border/50 last:border-0 hover:bg-secondary/50 transition-colors"
-                      >
-                        <td className="p-4 font-medium">{m.entityType}</td>
-                        <td className="p-4 font-mono text-xs text-muted-foreground">
-                          {m.externalId}
-                        </td>
-                        <td className="p-4 hidden sm:table-cell">
-                          <Badge variant="outline" className="text-[10px]">
-                            {m.syncStatus}
-                          </Badge>
-                        </td>
-                        <td className="p-4 hidden md:table-cell text-xs text-muted-foreground">
-                          {formatDateTime(m.lastSyncedAt)}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-
-            {mappingsMeta && mappingsMeta.totalPages > 1 && (
-              <div className="flex items-center justify-between p-4 border-t border-border">
-                <p className="text-xs text-muted-foreground">
-                  Pagina {mappingsMeta.page} de {mappingsMeta.totalPages}
-                </p>
-                <div className="flex gap-2">
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    disabled={mappingPage <= 1}
-                    onClick={() => setMappingPage((p) => Math.max(1, p - 1))}
-                    className="gap-1"
-                  >
-                    <ChevronLeft className="h-4 w-4" />
-                    Anterior
-                  </Button>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    disabled={mappingPage >= mappingsMeta.totalPages}
-                    onClick={() => setMappingPage((p) => p + 1)}
-                    className="gap-1"
-                  >
-                    Proximo
-                    <ChevronRight className="h-4 w-4" />
-                  </Button>
-                </div>
-              </div>
-            )}
-          </div>
-        </TabsContent>
-      </Tabs>
-    </div>
+      </section>}
+    </>
   );
 }
