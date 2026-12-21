@@ -1,6 +1,6 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { NotFoundException, BadRequestException } from '@nestjs/common';
-import { ReleasesService } from './releases.service';
+import { isValidGtin, ReleasesService, SYNC_RELEASE_QUEUE } from './releases.service';
 import { PrismaService } from '../database/prisma.service';
 
 const mockRelease = {
@@ -32,7 +32,10 @@ describe('ReleasesService', () => {
       update: jest.Mock;
     };
     auditLog: { create: jest.Mock };
+    artist: { findFirst: jest.Mock };
+    asset: { findFirst: jest.Mock };
   };
+  let queue: { add: jest.Mock };
 
   beforeEach(async () => {
     prisma = {
@@ -44,12 +47,16 @@ describe('ReleasesService', () => {
         update: jest.fn(),
       },
       auditLog: { create: jest.fn() },
+      artist: { findFirst: jest.fn() },
+      asset: { findFirst: jest.fn() },
     };
+    queue = { add: jest.fn() };
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         ReleasesService,
         { provide: PrismaService, useValue: prisma },
+        { provide: SYNC_RELEASE_QUEUE, useValue: queue },
       ],
     }).compile();
 
@@ -101,6 +108,7 @@ describe('ReleasesService', () => {
   describe('create', () => {
     it('should create a release with DRAFT status', async () => {
       prisma.release.create.mockResolvedValue(mockRelease);
+      prisma.artist.findFirst.mockResolvedValue({ id: 'a1' });
 
       const result = await service.create('tenant-1', { title: 'New', artistId: 'a1', releaseType: 'SINGLE' }, 'user-1');
       expect(prisma.release.create).toHaveBeenCalledWith(
@@ -127,6 +135,76 @@ describe('ReleasesService', () => {
       await expect(
         service.transitionStatus('tenant-1', 'rel-1', 'LIVE' as any, 'user-1'),
       ).rejects.toThrow(BadRequestException);
+    });
+  });
+
+  describe('submit', () => {
+    const track = { isrc: 'BRXXX2600001', audioAsset: { checksum: 'x', sampleRate: 44_100 }, contributors: [] };
+    const approved = {
+      ...mockRelease,
+      status: 'APPROVED',
+      upc: '7891234567895',
+      genre: 'Pop',
+      tenant: { name: 'Selo' },
+      coverAsset: { checksum: 'y', widthPx: 3000 },
+      dspProfiles: [{ dspName: 'spotify', enabled: true }],
+      releaseTracks: [{ track }],
+    };
+
+    beforeEach(() => {
+      prisma.release.findFirst.mockResolvedValue(approved);
+      prisma.release.update.mockImplementation(({ data }) => ({ ...approved, ...data }));
+      prisma.auditLog.create.mockResolvedValue({});
+    });
+
+    it('marks the release SUBMITTED and queues the delivery job', async () => {
+      const result = await service.submit('tenant-1', 'rel-1', 'user-1');
+
+      expect(result.status).toBe('SUBMITTED');
+      expect(queue.add).toHaveBeenCalledWith(
+        'submit',
+        { releaseId: 'rel-1', tenantId: 'tenant-1', action: 'submit' },
+        expect.objectContaining({ attempts: 5 }),
+      );
+    });
+
+    it('rolls the status back when the job cannot be queued', async () => {
+      queue.add.mockRejectedValue(new Error('redis down'));
+
+      await expect(service.submit('tenant-1', 'rel-1', 'user-1')).rejects.toThrow('redis down');
+      expect(prisma.release.update).toHaveBeenLastCalledWith({
+        where: { id: 'rel-1' },
+        data: { status: 'APPROVED', updatedBy: 'user-1' },
+      });
+    });
+
+    it.each([
+      ['no cover', { coverAsset: null }, /Capa/],
+      ['no tracks', { releaseTracks: [] }, /sem faixas/],
+      ['no UPC', { upc: null }, /UPC/],
+      ['a track without ISRC', { releaseTracks: [{ track: { ...track, isrc: null } }] }, /ISRC/],
+      ['a track without master', { releaseTracks: [{ track: { ...track, audioAsset: null } }] }, /master/],
+      ['no direct-delivery DSP', { dspProfiles: [{ dspName: 'tidal', enabled: true }] }, /DSP/],
+    ])('refuses to submit a release with %s', async (_label, patch, reason) => {
+      prisma.release.findFirst.mockResolvedValue({ ...approved, ...patch });
+
+      await expect(service.submit('tenant-1', 'rel-1', 'user-1')).rejects.toThrow(reason);
+      expect(queue.add).not.toHaveBeenCalled();
+      expect(prisma.release.update).not.toHaveBeenCalled();
+    });
+
+    it('refuses to submit a release that was not approved', async () => {
+      prisma.release.findFirst.mockResolvedValue({ ...approved, status: 'DRAFT' });
+
+      await expect(service.submit('tenant-1', 'rel-1', 'user-1')).rejects.toThrow(BadRequestException);
+      expect(queue.add).not.toHaveBeenCalled();
+    });
+
+    it('cannot be bypassed through the generic status endpoint', async () => {
+      await expect(
+        service.transitionStatus('tenant-1', 'rel-1', 'SUBMITTED' as any, 'user-1'),
+      ).rejects.toThrow(BadRequestException);
+      expect(prisma.release.update).not.toHaveBeenCalled();
     });
   });
 
@@ -158,5 +236,47 @@ describe('ReleasesService', () => {
 
       await expect(service.remove('tenant-1', 'rel-1', 'user-1')).rejects.toThrow(BadRequestException);
     });
+  });
+
+  describe('create input', () => {
+    it('stores the selected DSPs and a normalized UPC', async () => {
+      prisma.release.create.mockResolvedValue({ id: 'rel-2' });
+      await service.create('tenant-1', { title: 'X', upc: '0 36000 29145 2', dspNames: ['spotify'] }, 'user-1');
+      expect(prisma.release.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({ upc: '036000291452', dspProfiles: { create: [{ dspName: 'spotify' }] } }),
+      });
+    });
+
+    it('ignores fields the client may not set (status, tenant, audit)', async () => {
+      prisma.release.create.mockResolvedValue({ id: 'rel-2' });
+      await service.create('tenant-1', { title: 'X', status: 'APPROVED', tenantId: 'other', createdBy: 'x' }, 'user-1');
+      expect(prisma.release.create).toHaveBeenCalledWith({
+        data: { tenantId: 'tenant-1', createdBy: 'user-1', status: 'DRAFT', title: 'X' },
+      });
+    });
+
+    it('only accepts a cover and an artist of the same tenant', async () => {
+      prisma.asset.findFirst.mockResolvedValue(null);
+      await expect(service.create('tenant-1', { title: 'X', coverAssetId: 'foreign' }, 'u')).rejects.toThrow(/Cover/);
+      expect(prisma.asset.findFirst).toHaveBeenCalledWith({
+        where: { id: 'foreign', tenantId: 'tenant-1', assetType: 'COVER_ART', deletedAt: null },
+      });
+      prisma.artist.findFirst.mockResolvedValue(null);
+      await expect(service.create('tenant-1', { title: 'X', artistId: 'foreign' }, 'u')).rejects.toThrow(/Artist/);
+    });
+
+    it.each([
+      [{ language: 'Portugues' }, /Idioma/],
+      [{ upc: '036000291453' }, /UPC/],
+      [{ dspNames: ['napster'] }, /dspNames/],
+    ])('rejects bad input %j', async (dto, reason) => {
+      await expect(service.create('tenant-1', { title: 'X', ...dto }, 'user-1')).rejects.toThrow(reason);
+    });
+  });
+
+  it('validates GTIN check digits', () => {
+    expect(isValidGtin('036000291452')).toBe(true); // UPC-A
+    expect(isValidGtin('4006381333931')).toBe(true); // EAN-13
+    expect(isValidGtin('4006381333932')).toBe(false);
   });
 });

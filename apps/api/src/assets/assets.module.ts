@@ -1,13 +1,11 @@
 import { Module } from '@nestjs/common';
+import { createStorage } from '@vibedistro/integrations';
 import { AssetsController } from './assets.controller';
-import { AssetsService } from './assets.service';
-import { MemoryBufferService } from './memory-buffer.service';
-import { IntegrationsModule } from '../integrations/integrations.module';
+import { AssetsService, STORAGE } from './assets.service';
 
 @Module({
-  imports: [IntegrationsModule],
   controllers: [AssetsController],
-  providers: [AssetsService, MemoryBufferService],
-  exports: [AssetsService, MemoryBufferService],
+  providers: [AssetsService, { provide: STORAGE, useFactory: () => createStorage(process.env) }],
+  exports: [AssetsService],
 })
 export class AssetsModule {}

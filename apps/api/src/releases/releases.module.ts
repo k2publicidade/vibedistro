@@ -1,10 +1,22 @@
 import { Module } from '@nestjs/common';
+import { Queue } from 'bullmq';
+import { Redis } from 'ioredis';
 import { ReleasesController } from './releases.controller';
-import { ReleasesService } from './releases.service';
+import { ReleasesService, SYNC_RELEASE_QUEUE } from './releases.service';
 
 @Module({
   controllers: [ReleasesController],
-  providers: [ReleasesService],
+  providers: [
+    ReleasesService,
+    {
+      // Same queue name the worker consumes (apps/worker/src/main.ts)
+      provide: SYNC_RELEASE_QUEUE,
+      useFactory: () =>
+        new Queue('sync-release', {
+          connection: new Redis(process.env['REDIS_URL'] ?? 'redis://localhost:6379', { maxRetriesPerRequest: null }),
+        }),
+    },
+  ],
   exports: [ReleasesService],
 })
 export class ReleasesModule {}

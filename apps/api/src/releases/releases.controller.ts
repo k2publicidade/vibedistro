@@ -53,7 +53,7 @@ export class ReleasesController {
   @RequirePermissions('release:submit:tenant')
   @ApiOperation({ summary: 'Submit approved release for distribution' })
   submit(@CurrentUser() user: SessionUser, @Param('id') id: string) {
-    return this.releases.transitionStatus(user.tenantId, id, 'SUBMITTED', user.id);
+    return this.releases.submit(user.tenantId, id, user.id);
   }
 
   @Delete(':id')

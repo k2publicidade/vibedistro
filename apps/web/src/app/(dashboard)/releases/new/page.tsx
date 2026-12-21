@@ -46,6 +46,13 @@ const RELEASE_TYPES: { value: ReleaseType; label: string }[] = [
   { value: 'SOUNDTRACK', label: 'Trilha Sonora' },
 ];
 
+const LANGUAGES = [
+  { value: 'pt', label: 'Portugues' },
+  { value: 'es', label: 'Espanhol' },
+  { value: 'en', label: 'Ingles' },
+  { value: 'zxx', label: 'Instrumental (sem letra)' },
+];
+
 const GENRES = [
   'Pop', 'Rock', 'Hip-Hop/Rap', 'R&B/Soul', 'Electronic', 'Dance',
   'Jazz', 'Classical', 'Country', 'Latin', 'Reggae', 'Blues',
@@ -59,6 +66,8 @@ interface TrackItem {
   id: string;
   file: File;
   title: string;
+  /** Optional: blank = issued automatically under our ISRC registrant code */
+  isrc: string;
   asset: UploadedAsset | null;
   uploading: boolean;
   progress: number;
@@ -84,6 +93,9 @@ export default function NewReleasePage() {
   const [explicit, setExplicit] = useState(false);
   const [cLine, setCLine] = useState('');
   const [pLine, setPLine] = useState('');
+  const [upc, setUpc] = useState('');
+  const [language, setLanguage] = useState('pt');
+  const [spotify, setSpotify] = useState(true);
 
   // Cover upload
   const coverUpload = useUploadAsset();
@@ -128,6 +140,7 @@ export default function NewReleasePage() {
       id: `${Date.now()}-${i}`,
       file,
       title: file.name.replace(/\.[^.]+$/, '').replace(/[_-]/g, ' '),
+      isrc: '',
       asset: null,
       uploading: true,
       progress: 0,
@@ -223,6 +236,9 @@ export default function NewReleasePage() {
         explicit,
         cLine: cLine || undefined,
         pLine: pLine || undefined,
+        upc: upc.trim() || undefined,
+        language,
+        dspNames: spotify ? ['spotify'] : [],
       });
 
       // Link cover art to release
@@ -242,6 +258,9 @@ export default function NewReleasePage() {
           tenantId: release.tenantId,
           releaseId: release.id,
           audioAssetId: t.asset!.id,
+          isrc: t.isrc.trim() || undefined,
+          language,
+          explicit,
           trackNumber: i + 1,
         } as any);
       }
@@ -299,9 +318,9 @@ export default function NewReleasePage() {
               <div className="text-center space-y-2 p-4">
                 <ImageIcon className="h-8 w-8 mx-auto text-muted-foreground" />
                 <p className="text-xs text-muted-foreground">
-                  JPEG, PNG ou WebP
+                  JPEG ou PNG, quadrada, sRGB
                   <br />
-                  Min. 3000x3000px
+                  Min. 3000x3000px (max. 10000)
                 </p>
               </div>
             )}
@@ -320,7 +339,7 @@ export default function NewReleasePage() {
           <input
             ref={coverInputRef}
             type="file"
-            accept="image/jpeg,image/png,image/webp"
+            accept="image/jpeg,image/png"
             className="hidden"
             onChange={handleCoverSelect}
           />
@@ -437,6 +456,41 @@ export default function NewReleasePage() {
             />
           </div>
 
+          <div>
+            <Label htmlFor="language">Idioma da letra</Label>
+            <Select value={language} onValueChange={setLanguage}>
+              <SelectTrigger id="language" className="mt-1.5">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {LANGUAGES.map((l) => (
+                  <SelectItem key={l.value} value={l.value}>
+                    {l.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+
+          <div>
+            <Label htmlFor="upc">UPC / EAN</Label>
+            <Input
+              id="upc"
+              value={upc}
+              onChange={(e) => setUpc(e.target.value)}
+              placeholder="Codigo de barras GS1 (12 ou 13 digitos)"
+              inputMode="numeric"
+              className="mt-1.5"
+            />
+          </div>
+
+          <div className="flex items-center gap-3 pt-5">
+            <Switch id="dsp-spotify" checked={spotify} onCheckedChange={setSpotify} />
+            <Label htmlFor="dsp-spotify" className="cursor-pointer">
+              Entregar no Spotify
+            </Label>
+          </div>
+
           <div className="flex items-center gap-3 pt-5">
             <Switch
               id="explicit"
@@ -466,7 +520,7 @@ export default function NewReleasePage() {
           <input
             ref={trackInputRef}
             type="file"
-            accept="audio/*"
+            accept=".wav,.flac,audio/wav,audio/flac"
             multiple
             className="hidden"
             onChange={handleTracksSelect}
@@ -483,7 +537,7 @@ export default function NewReleasePage() {
               Arraste arquivos de audio ou clique para selecionar
             </p>
             <p className="text-xs text-muted-foreground/60 mt-1">
-              WAV, FLAC, MP3, AAC, AIFF - max 200MB por arquivo
+              Master WAV ou FLAC, estereo, 44.1 kHz ou mais, 16 ou 24 bits - max 200MB por arquivo
             </p>
           </div>
         ) : (
@@ -502,6 +556,15 @@ export default function NewReleasePage() {
                     value={track.title}
                     onChange={(e) => updateTrackTitle(track.id, e.target.value)}
                     className="h-8 text-sm bg-transparent border-0 px-0 focus-visible:ring-0"
+                  />
+                  <Input
+                    value={track.isrc}
+                    onChange={(e) =>
+                      setTracks((prev) => prev.map((t) => (t.id === track.id ? { ...t, isrc: e.target.value } : t)))
+                    }
+                    placeholder="ISRC (vazio = gerar automaticamente)"
+                    aria-label={`ISRC da faixa ${i + 1}`}
+                    className="h-7 text-xs bg-transparent border-0 px-0 focus-visible:ring-0 text-muted-foreground"
                   />
                   {track.uploading && (
                     <Progress value={track.progress} className="h-1 mt-1" />

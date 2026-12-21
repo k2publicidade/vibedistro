@@ -49,6 +49,9 @@ export interface CreateReleaseBody {
   copyrightYear?: number;
   version?: string;
   catalogNumber?: string;
+  upc?: string;
+  /** DSPs this release is delivered to directly, e.g. ['spotify'] */
+  dspNames?: string[];
 }
 
 export interface UpdateReleaseBody extends Partial<CreateReleaseBody> {}
