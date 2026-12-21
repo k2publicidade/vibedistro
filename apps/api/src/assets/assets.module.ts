@@ -6,6 +6,6 @@ import { AssetsService, STORAGE } from './assets.service';
 @Module({
   controllers: [AssetsController],
   providers: [AssetsService, { provide: STORAGE, useFactory: () => createStorage(process.env) }],
-  exports: [AssetsService],
+  exports: [AssetsService, STORAGE],
 })
 export class AssetsModule {}

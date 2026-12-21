@@ -11,10 +11,9 @@ import { ReleasesService, SYNC_RELEASE_QUEUE } from './releases.service';
     {
       // Same queue name the worker consumes (apps/worker/src/main.ts)
       provide: SYNC_RELEASE_QUEUE,
+      // Default retry limit on purpose: with Redis down, submitting fails and rolls back instead of hanging
       useFactory: () =>
-        new Queue('sync-release', {
-          connection: new Redis(process.env['REDIS_URL'] ?? 'redis://localhost:6379', { maxRetriesPerRequest: null }),
-        }),
+        new Queue('sync-release', { connection: new Redis(process.env['REDIS_URL'] ?? 'redis://localhost:6379') }),
     },
   ],
   exports: [ReleasesService],

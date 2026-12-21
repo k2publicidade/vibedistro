@@ -41,9 +41,9 @@ export class NotificationsService {
     return { unreadCount: count };
   }
 
-  async markAsRead(userId: string, id: string) {
-    const notification = await this.prisma.notification.findFirst({ where: { id, userId } });
-    if (!notification) throw new NotFoundException('Notification not found');
+  async markAsRead(userId: string, tenantId: string, id: string) {
+    const notification = await this.prisma.notification.findFirst({ where: { id, userId, tenantId } });
+    if (!notification) throw new NotFoundException('Aviso não encontrado.');
 
     return this.prisma.notification.update({
       where: { id },

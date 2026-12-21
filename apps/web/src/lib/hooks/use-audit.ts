@@ -50,7 +50,7 @@ export function useAuditActions(
   return useQuery({
     queryKey: auditKeys.actions(),
     queryFn: () =>
-      apiClient.get<string[]>('/audit/actions', getToken()),
+      apiClient.get<{ data: string[] }>('/audit/actions', getToken()).then((res) => res.data),
     staleTime: 5 * 60 * 1000, // actions rarely change, cache 5 min
     ...options,
   });

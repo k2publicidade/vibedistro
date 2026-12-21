@@ -29,7 +29,6 @@ export interface TrackListParams extends PaginationParams {
 
 export interface CreateTrackBody {
   title: string;
-  tenantId: string;
   releaseId?: string;
   version?: string;
   isrc?: string;
@@ -43,9 +42,11 @@ export interface CreateTrackBody {
   copyrightYear?: number;
   publisherName?: string;
   publishingIpi?: string;
+  audioAssetId?: string;
+  contributors?: { name: string; role: string }[];
 }
 
-export interface UpdateTrackBody extends Partial<Omit<CreateTrackBody, 'tenantId'>> {}
+export type UpdateTrackBody = { [K in keyof Omit<CreateTrackBody, 'releaseId'>]?: CreateTrackBody[K] | null };
 
 // ---- Queries ----
 
@@ -106,6 +107,18 @@ export function useUpdateTrack() {
     onSuccess: (_data, variables) => {
       qc.invalidateQueries({ queryKey: trackKeys.lists() });
       qc.invalidateQueries({ queryKey: trackKeys.detail(variables.id) });
+      qc.invalidateQueries({ queryKey: releaseKeys.details() });
+    },
+  });
+}
+
+export function useDeleteTrack() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => apiClient.delete<void>(`/tracks/${id}`, getToken()),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: trackKeys.lists() });
+      qc.invalidateQueries({ queryKey: releaseKeys.details() });
     },
   });
 }

@@ -3,6 +3,8 @@ import { ApiTags, ApiBearerAuth, ApiOperation } from '@nestjs/swagger';
 import { UsersService } from './users.service';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { RequirePermissions } from '../auth/decorators/require-permissions.decorator';
+import { InviteUserDto } from './dto/invite-user.dto';
+import { UpdateUserRoleDto } from './dto/update-user-role.dto';
 import type { SessionUser } from '@vibedistro/types';
 
 @ApiTags('users')
@@ -22,7 +24,14 @@ export class UsersController {
   @RequirePermissions('user:read:tenant')
   @ApiOperation({ summary: 'List pending invites' })
   listInvites(@CurrentUser() user: SessionUser) {
-    return this.users.listInvites(user.tenantId);
+    return this.users.listInvites(user);
+  }
+
+  @Get('roles')
+  @RequirePermissions('user:read:tenant')
+  @ApiOperation({ summary: 'List roles available in tenant' })
+  listRoles(@CurrentUser() user: SessionUser) {
+    return this.users.listRoles(user.tenantId);
   }
 
   @Get(':id')
@@ -35,8 +44,8 @@ export class UsersController {
   @Post('invite')
   @RequirePermissions('user:create:tenant')
   @ApiOperation({ summary: 'Invite user to tenant' })
-  invite(@CurrentUser() user: SessionUser, @Body() dto: any) {
-    return this.users.invite(user.tenantId, dto, user.id);
+  invite(@CurrentUser() user: SessionUser, @Body() dto: InviteUserDto) {
+    return this.users.invite(user, dto);
   }
 
   @Delete('invites/:id')
@@ -49,7 +58,7 @@ export class UsersController {
   @Patch(':id/role')
   @RequirePermissions('user:update:tenant')
   @ApiOperation({ summary: 'Update user role in tenant' })
-  updateRole(@CurrentUser() user: SessionUser, @Param('id') id: string, @Body() dto: any) {
-    return this.users.updateUserRole(user.tenantId, id, dto);
+  updateRole(@CurrentUser() user: SessionUser, @Param('id') id: string, @Body() dto: UpdateUserRoleDto) {
+    return this.users.updateUserRole(user, id, dto);
   }
 }

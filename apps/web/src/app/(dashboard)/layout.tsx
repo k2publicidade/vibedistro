@@ -1,18 +1,10 @@
-import { Sidebar } from '@/components/layout/sidebar';
-import { Header } from '@/components/layout/header';
+import { TopBar } from '@/components/layout/top-bar';
 
 export default function DashboardLayout({ children }: { children: React.ReactNode }) {
   return (
-    <div className="flex h-screen overflow-hidden bg-background">
-      <Sidebar />
-      <div className="flex flex-1 flex-col overflow-hidden">
-        <Header />
-        <main className="flex-1 overflow-y-auto">
-          <div className="px-6 py-6 max-w-[1400px] mx-auto">
-            {children}
-          </div>
-        </main>
-      </div>
+    <div className="min-h-screen bg-background">
+      <TopBar />
+      <main className="mx-auto max-w-[1440px] px-5 pb-24 pt-8 sm:px-8">{children}</main>
     </div>
   );
 }

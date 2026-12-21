@@ -3,7 +3,8 @@ import { TracksService } from './tracks.service';
 
 describe('TracksService.create', () => {
   const prisma = {
-    track: { create: jest.fn(), findFirst: jest.fn() },
+    track: { create: jest.fn(), findFirst: jest.fn(), delete: jest.fn() },
+    releaseTrack: { aggregate: jest.fn(), findMany: jest.fn() },
     release: { findFirst: jest.fn() },
     asset: { findFirst: jest.fn() },
   };
@@ -16,7 +17,7 @@ describe('TracksService.create', () => {
   });
 
   it('links the track to its release and takes the duration from the validated master', async () => {
-    prisma.release.findFirst.mockResolvedValue({ id: 'rel-1' });
+    prisma.release.findFirst.mockResolvedValue({ id: 'rel-1', status: 'DRAFT' });
     prisma.asset.findFirst.mockResolvedValue({ id: 'a1', durationMs: 181_000 });
 
     const data = await service.create(
@@ -35,6 +36,24 @@ describe('TracksService.create', () => {
     expect(prisma.asset.findFirst).toHaveBeenCalledWith({
       where: { id: 'a1', tenantId: 't1', assetType: 'AUDIO', deletedAt: null },
     });
+  });
+
+  it('puts a new track after the last one and stores its credits', async () => {
+    prisma.release.findFirst.mockResolvedValue({ id: 'rel-1', status: 'DRAFT' });
+    prisma.releaseTrack.aggregate.mockResolvedValue({ _max: { trackNumber: 3 } });
+    const contributors = [{ name: ' Ana ', role: 'COMPOSER' }];
+    const data: any = await service.create('t1', { title: 'X', releaseId: 'rel-1', contributors }, 'u1');
+    expect(data.releaseTracks.create.trackNumber).toBe(4);
+    expect(data.contributors.create).toEqual([{ tenantId: 't1', name: 'Ana', role: 'COMPOSER' }]);
+    await expect(service.create('t1', { title: 'X', contributors: [{ name: 'Ana', role: 'DJ' }] }, 'u1')).rejects.toThrow(BadRequestException);
+  });
+
+  it('does not touch the tracks of an approved release', async () => {
+    prisma.track.findFirst.mockResolvedValue({ id: 'trk' });
+    prisma.releaseTrack.findMany.mockResolvedValue([{ release: { status: 'APPROVED' } }]);
+    await expect(service.remove('t1', 'trk', true)).rejects.toThrow(BadRequestException);
+    await expect(service.update('t1', 'trk', { title: 'Y' }, 'u1', true)).rejects.toThrow(BadRequestException);
+    expect(prisma.track.delete).not.toHaveBeenCalled();
   });
 
   it('issues the next ISRC under our registrant code', async () => {

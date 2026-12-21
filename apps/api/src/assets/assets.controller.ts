@@ -62,18 +62,11 @@ export class AssetsController {
   }
 
   @Get(':id/thumbnail')
-  @ApiOperation({ summary: 'Get image thumbnail (serves original for now)' })
-  async thumbnail(
-    @CurrentUser() user: SessionUser,
-    @Param('id') id: string,
-    @Res() res: Response,
-  ) {
-    const { stream, mimeType } = await this.assets.getFileStream(user.tenantId, id);
-    res.set({
-      'Content-Type': mimeType,
-      'Cache-Control': 'public, max-age=86400',
-    });
-    stream.pipe(res);
+  @RequirePermissions('asset:read:tenant')
+  @ApiOperation({ summary: 'Small JPEG of an image asset' })
+  async thumbnail(@CurrentUser() user: SessionUser, @Param('id') id: string, @Res() res: Response) {
+    const jpeg = await this.assets.getThumbnail(user.tenantId, id);
+    res.set({ 'Content-Type': 'image/jpeg', 'Cache-Control': 'private, max-age=86400' }).send(jpeg);
   }
 
   @Delete(':id')

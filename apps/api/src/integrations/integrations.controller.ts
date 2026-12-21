@@ -1,4 +1,5 @@
-import { Controller, Get, Post, Param, Query } from '@nestjs/common';
+import { Controller, Get, Post, Param, Query, Res } from '@nestjs/common';
+import type { Response } from 'express';
 import { ApiTags, ApiBearerAuth, ApiOperation } from '@nestjs/swagger';
 import { IntegrationsService } from './integrations.service';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
@@ -11,25 +12,27 @@ import type { SessionUser } from '@vibedistro/types';
 export class IntegrationsController {
   constructor(private readonly integrations: IntegrationsService) {}
 
-  @Get('health')
+  @Get('readiness')
   @RequirePermissions('integration:read:tenant')
-  @ApiOperation({ summary: 'Provider health check' })
-  health(@CurrentUser() user: SessionUser) {
-    return this.integrations.getHealth(user.tenantId);
+  @ApiOperation({ summary: 'What the distributor still has to set up before it can deliver' })
+  readiness() {
+    return this.integrations.readiness();
   }
 
-  @Get('status')
+  @Get('deliveries')
   @RequirePermissions('integration:read:tenant')
-  @ApiOperation({ summary: 'Integration connection status' })
-  status(@CurrentUser() user: SessionUser) {
-    return this.integrations.getStatus(user.tenantId);
+  @ApiOperation({ summary: 'Releases sent to each store, latest first' })
+  deliveries(@CurrentUser() user: SessionUser, @Query() query: { page?: string; perPage?: string }) {
+    return this.integrations.listDeliveries(user.tenantId, query);
   }
 
-  @Get('sync-history')
+  @Get('deliveries/:id/ern')
   @RequirePermissions('integration:read:tenant')
-  @ApiOperation({ summary: 'Sync job execution history' })
-  syncHistory(@CurrentUser() user: SessionUser, @Query() query: any) {
-    return this.integrations.getSyncHistory(user.tenantId, query);
+  @ApiOperation({ summary: 'DDEX ERN message of a delivery' })
+  async ern(@CurrentUser() user: SessionUser, @Param('id') id: string, @Res() res: Response) {
+    const { stream, filename } = await this.integrations.ernFile(user.tenantId, id);
+    res.set({ 'Content-Type': 'application/xml', 'Content-Disposition': `attachment; filename="${filename}"`, 'Cache-Control': 'private, no-store' });
+    stream.pipe(res);
   }
 
   @Get('webhooks/failed')
@@ -44,12 +47,5 @@ export class IntegrationsController {
   @ApiOperation({ summary: 'Manually retry a failed webhook' })
   retryWebhook(@CurrentUser() user: SessionUser, @Param('id') id: string) {
     return this.integrations.retryWebhook(user.tenantId, id);
-  }
-
-  @Get('mappings')
-  @RequirePermissions('integration:read:tenant')
-  @ApiOperation({ summary: 'List external ID mappings' })
-  mappings(@CurrentUser() user: SessionUser, @Query() query: any) {
-    return this.integrations.listExternalMappings(user.tenantId, query);
   }
 }

@@ -50,8 +50,14 @@ export class AuditService {
       this.prisma.auditLog.count({ where }),
     ]);
 
+    const releaseIds = data.flatMap((l) => (l.resource === 'Release' && l.resourceId ? [l.resourceId] : []));
+    const releases = await this.prisma.release.findMany({
+      where: { id: { in: releaseIds }, tenantId },
+      select: { id: true, title: true, deletedAt: true },
+    });
+
     return {
-      data,
+      data: data.map((l) => ({ ...l, release: releases.find((r) => r.id === l.resourceId) ?? null })),
       meta: { total, page, perPage, totalPages: Math.ceil(total / perPage) },
     };
   }

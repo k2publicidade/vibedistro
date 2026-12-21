@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException, ForbiddenException } from '@nestjs/common';
+import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../database/prisma.service';
 import type { CreateArtistDto, UpdateArtistDto } from '@vibedistro/types';
 import type { PaginationQuery } from '@vibedistro/types';
@@ -45,7 +45,7 @@ export class ArtistsService {
       where: { id, tenantId, deletedAt: null },
       include: { tags: { include: { tag: true } } },
     });
-    if (!artist) throw new NotFoundException('Artist not found');
+    if (!artist) throw new NotFoundException('Artista não encontrado.');
     return artist;
   }
 
@@ -59,8 +59,16 @@ export class ArtistsService {
     });
   }
 
-  async update(tenantId: string, id: string, dto: UpdateArtistDto, updatedBy: string) {
-    await this.findOne(tenantId, id);
+  async update(tenantId: string, id: string, dto: UpdateArtistDto, updatedBy: string, reviewer = false) {
+    const artist = await this.findOne(tenantId, id);
+    // The name goes in the delivery, so after the approval only a reviewer changes it
+    if (!reviewer && dto.stageName && dto.stageName !== artist.stageName) {
+      const approved = await this.prisma.release.findFirst({
+        where: { artistId: id, deletedAt: null, status: { in: ['APPROVED', 'SCHEDULED', 'SUBMITTED'] } },
+        select: { title: true },
+      });
+      if (approved) throw new BadRequestException(`${approved.title} já foi aprovado com este nome. Peça a quem revisa para trocar.`);
+    }
     return this.prisma.artist.update({
       where: { id },
       data: { ...dto, updatedBy },

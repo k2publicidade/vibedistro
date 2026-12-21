@@ -97,24 +97,6 @@ export type TicketStatus =
 
 export type TicketPriority = 'LOW' | 'MEDIUM' | 'HIGH' | 'URGENT';
 
-export type WebhookEventStatus =
-  | 'RECEIVED'
-  | 'PROCESSING'
-  | 'PROCESSED'
-  | 'FAILED'
-  | 'SKIPPED'
-  | 'DEAD_LETTERED';
-
-export type SyncStatus =
-  | 'PENDING'
-  | 'SYNCING'
-  | 'SYNCED'
-  | 'FAILED'
-  | 'STALE'
-  | 'NOT_APPLICABLE';
-
-export type ProviderEnvironment = 'SANDBOX' | 'STAGING' | 'PRODUCTION';
-
 export type NotificationType =
   | 'RELEASE_STATUS_CHANGED'
   | 'TRACK_STATUS_CHANGED'
@@ -166,7 +148,7 @@ export interface Tenant {
   maxArtists: number;
   maxReleases: number;
   maxStorageGb: number;
-  platformFeePercent: number;
+  platformFeePercent: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -228,28 +210,6 @@ export interface CountryRestriction {
   restricted: boolean;
 }
 
-export interface ExternalMapping {
-  id: string;
-  tenantId: string;
-  connectionId: string | null;
-  entityType: string;
-  releaseId: string | null;
-  trackId: string | null;
-  artistId: string | null;
-  statementId: string | null;
-  provider: string;
-  environment: ProviderEnvironment;
-  externalId: string;
-  externalReference: string | null;
-  externalUrl: string | null;
-  syncStatus: SyncStatus;
-  lastSyncedAt: string | null;
-  lastErrorCode: string | null;
-  lastErrorMessage: string | null;
-  createdAt: string;
-  updatedAt: string;
-}
-
 export interface Release {
   id: string;
   tenantId: string;
@@ -283,7 +243,6 @@ export interface Release {
   tracks?: Track[];
   dspProfiles?: DspProfile[];
   restrictions?: CountryRestriction[];
-  externalMappings?: ExternalMapping[];
 }
 
 export interface Track {
@@ -315,7 +274,6 @@ export interface Track {
 
 export interface RoyaltyStatement {
   id: string;
-  tenantId: string;
   period: string;
   status: RoyaltyStatementStatus;
   totalRevenueCents: number;
@@ -323,17 +281,14 @@ export interface RoyaltyStatement {
   processedAt: string | null;
   finalizedAt: string | null;
   createdAt: string;
-  updatedAt: string;
-  // Included relations
+  // Included when fetching a single statement
   entries?: RoyaltyEntry[];
 }
 
 export interface RoyaltyEntry {
   id: string;
-  statementId: string;
-  walletId: string;
-  tenantId: string;
   trackIsrc: string | null;
+  trackTitle: string | null;
   releaseUpc: string | null;
   dspName: string | null;
   territory: string | null;
@@ -341,9 +296,7 @@ export interface RoyaltyEntry {
   streams: number;
   grossRevenueCents: number;
   netRevenueCents: number;
-  platformFeeCents: number;
   currency: string;
-  createdAt: string;
 }
 
 export interface User {
@@ -361,7 +314,7 @@ export interface User {
   updatedAt: string;
   deletedAt: string | null;
   // Included relations
-  roles?: UserTenantRole[];
+  tenants?: UserTenantRole[];
 }
 
 export interface UserTenantRole {
@@ -388,7 +341,8 @@ export interface Invite {
   email: string;
   roleId: string;
   senderId: string;
-  token: string;
+  /** null when you could not grant this role yourself */
+  token: string | null;
   expiresAt: string;
   acceptedAt: string | null;
   acceptedBy: string | null;
@@ -409,7 +363,8 @@ export interface AuditLog {
   requestId: string | null;
   createdAt: string;
   // Included relations
-  actor?: Pick<User, 'id' | 'email' | 'firstName' | 'lastName'>;
+  actor?: Pick<User, 'id' | 'email' | 'firstName' | 'lastName'> | null;
+  release: Pick<Release, 'id' | 'title' | 'deletedAt'> | null;
 }
 
 export interface Ticket {
@@ -427,6 +382,8 @@ export interface Ticket {
   updatedAt: string;
   deletedAt: string | null;
   // Included relations
+  tenantName?: string;
+  messageCount?: number;
   messages?: TicketMessage[];
   createdBy?: Pick<User, 'id' | 'email' | 'firstName' | 'lastName'>;
 }
@@ -459,80 +416,34 @@ export interface Notification {
   createdAt: string;
 }
 
-export interface IntegrationStatus {
-  connected: boolean;
-  latency: number | null;
-  environment: ProviderEnvironment;
-  lastSync: string | null;
-  pendingJobs: number;
-}
-
-export interface IntegrationHealth {
-  status: string;
-  latency: number;
-}
-
-export interface SyncRecord {
-  id: string;
-  type: string;
-  status: string;
-  startedAt: string;
-  completedAt: string | null;
-  entitiesProcessed: number;
-  errors: number;
-}
-
-export interface WebhookEvent {
-  id: string;
-  tenantId: string | null;
-  provider: string;
-  environment: ProviderEnvironment;
-  eventType: string;
-  payload: Record<string, unknown>;
-  status: WebhookEventStatus;
-  attempts: number;
-  maxAttempts: number;
-  processedAt: string | null;
-  failureReason: string | null;
-  nextRetryAt: string | null;
-  createdAt: string;
-  updatedAt: string;
-}
-
 // ============================================================
 // ANALYTICS TYPES
 // ============================================================
 
 export interface AnalyticsOverview {
   totalStreams: number;
-  totalRevenue: number;
   totalArtists: number;
   totalReleases: number;
-  deltas: {
-    streams: number;
-    revenue: number;
-    artists: number;
-    releases: number;
-  };
+  /** Percent change from the previous period; null when there is nothing to compare with */
+  streamsDelta: number | null;
 }
 
 export interface StreamDataPoint {
-  date: string;
+  /** "2026-01" or "2026-Q1", as the store reported it */
+  period: string;
   streams: number;
 }
 
 export interface TopRelease {
-  release: Pick<Release, 'id' | 'title' | 'artistId' | 'coverAssetId'> & {
-    artist?: Pick<Artist, 'id' | 'stageName'>;
-  };
+  upc: string;
   streams: number;
-  delta: number;
+  release: (Pick<Release, 'id' | 'title' | 'coverAssetId'> & { artist: Pick<Artist, 'stageName'> }) | null;
 }
 
 export interface TopTrack {
-  track: Pick<Track, 'id' | 'title' | 'isrc'>;
+  isrc: string;
+  title: string | null;
   streams: number;
-  delta: number;
 }
 
 export interface PlatformAnalytics {
@@ -546,28 +457,25 @@ export interface PlatformAnalytics {
 // ============================================================
 
 export interface RoyaltySummary {
-  grossRevenue: number;
-  netRevenue: number;
-  pending: number;
-  paid: number;
-  deltas: {
-    grossRevenue: number;
-    netRevenue: number;
-  };
+  periods: string[];
+  /** Cents, one row per currency */
+  totals: { currency: string; gross: number; net: number; open: number; closed: number }[];
 }
 
-export interface RoyaltyByArtist {
-  artist: Pick<Artist, 'id' | 'stageName' | 'avatarUrl'>;
+interface RoyaltyShare {
+  currency: string;
+  streams: number;
   gross: number;
   net: number;
-  releases: number;
   percentage: number;
 }
 
-export interface RoyaltyByPlatform {
-  platform: string;
-  total: number;
-  percentage: number;
+export interface RoyaltyByArtist extends RoyaltyShare {
+  artist: Pick<Artist, 'id' | 'stageName'> | null;
+}
+
+export interface RoyaltyByPlatform extends RoyaltyShare {
+  platform: string | null;
 }
 
 // ============================================================
@@ -577,6 +485,6 @@ export interface RoyaltyByPlatform {
 export interface GlobalSearchResult {
   artists: Pick<Artist, 'id' | 'stageName' | 'avatarUrl'>[];
   releases: Pick<Release, 'id' | 'title' | 'artistId' | 'coverAssetId'>[];
-  tracks: Pick<Track, 'id' | 'title' | 'isrc'>[];
+  tracks: (Pick<Track, 'id' | 'title' | 'isrc'> & { releaseId: string | null })[];
   tickets: Pick<Ticket, 'id' | 'subject' | 'status'>[];
 }

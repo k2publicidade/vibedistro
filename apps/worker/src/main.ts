@@ -3,7 +3,7 @@ import { Redis } from 'ioredis';
 import { prisma } from '@vibedistro/database';
 import { createRevelatorConfig, RevelatorAuthClient, RevelatorProvider } from '@vibedistro/integrations/revelator';
 import { createStorage } from '@vibedistro/integrations';
-import { ddexSettingsFromEnv, syncReleaseProcessor } from './processors/sync-release.processor.js';
+import { ddexSettingsFromEnv, releaseFailedSubmit, syncReleaseProcessor } from './processors/sync-release.processor.js';
 import { webhookProcessor } from './processors/webhook.processor.js';
 import { analyticsProcessor } from './processors/analytics.processor.js';
 
@@ -55,6 +55,10 @@ for (const worker of [syncReleaseWorker, webhookWorker, analyticsWorker]) {
     console.log(`[Worker] Job ${job.id} completed`);
   });
 }
+
+syncReleaseWorker.on('failed', (job) => {
+  if (job) releaseFailedSubmit(job, prisma).catch((err) => console.error(`[Worker] Job ${job.id}: release not reopened:`, err));
+});
 
 // Graceful shutdown
 async function shutdown() {

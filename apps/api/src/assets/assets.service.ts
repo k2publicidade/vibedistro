@@ -1,5 +1,6 @@
 import { Injectable, NotFoundException, BadRequestException, Logger, Inject } from '@nestjs/common';
 import * as crypto from 'crypto';
+import sharp = require('sharp');
 import { storageKeyFor, type Storage } from '@vibedistro/integrations';
 import { PrismaService } from '../database/prisma.service';
 import type { AssetType } from '@vibedistro/database';
@@ -35,7 +36,7 @@ export class AssetsService {
     let specs: Record<string, number | string | null> = {};
 
     if (assetType === 'AUDIO') {
-      if (file.size > MAX_AUDIO_SIZE) throw new BadRequestException('Arquivo de audio excede 200MB.');
+      if (file.size > MAX_AUDIO_SIZE) throw new BadRequestException('O áudio passa de 200 MB.');
       const info = inspectAudio(file.buffer);
       const problems = audioProblems(info);
       if (problems.length) throw new BadRequestException(problems.join(' '));
@@ -48,11 +49,11 @@ export class AssetsService {
         durationMs: info!.durationMs,
       };
     } else if (assetType === 'COVER_ART' || assetType === 'ARTIST_PHOTO') {
-      if (file.size > MAX_IMAGE_SIZE) throw new BadRequestException('Imagem excede 20MB.');
+      if (file.size > MAX_IMAGE_SIZE) throw new BadRequestException('A imagem passa de 20 MB.');
       const info = inspectImage(file.buffer);
       const problems = assetType === 'COVER_ART'
         ? coverProblems(info)
-        : info ? [] : ['Imagem invalida. Envie JPEG ou PNG.'];
+        : info ? [] : ['Imagem inválida. Envie JPEG ou PNG.'];
       if (problems.length) throw new BadRequestException(problems.join(' '));
       format = info!.format;
       specs = {
@@ -62,7 +63,7 @@ export class AssetsService {
         colorProfileIcc: info!.icc ? (info!.icc.srgb ? 'sRGB' : 'other') : null,
       };
     } else {
-      throw new BadRequestException('Upload de documentos ainda nao suportado.');
+      throw new BadRequestException('Upload de documentos ainda não é aceito.');
     }
 
     const checksum = crypto.createHash('sha256').update(file.buffer).digest('hex');
@@ -107,7 +108,7 @@ export class AssetsService {
     const asset = await this.prisma.asset.findFirst({
       where: { id, tenantId, deletedAt: null },
     });
-    if (!asset) throw new NotFoundException('Asset nao encontrado');
+    if (!asset) throw new NotFoundException('Arquivo não encontrado.');
     return {
       ...asset,
       fileSizeBytes: Number(asset.fileSizeBytes),
@@ -123,8 +124,19 @@ export class AssetsService {
     };
   }
 
+  /** Covers are up to 10000 px; lists only need a small JPEG. */
+  async getThumbnail(tenantId: string, id: string): Promise<Buffer> {
+    const asset = await this.findOne(tenantId, id);
+    if (!asset.mimeType.startsWith('image/')) throw new BadRequestException('Este arquivo não é uma imagem.');
+    const chunks: Buffer[] = [];
+    for await (const chunk of await this.storage.getStream(asset.storageKey)) chunks.push(chunk as Buffer);
+    return sharp(Buffer.concat(chunks)).resize(640, 640, { fit: 'cover' }).jpeg({ quality: 82 }).toBuffer();
+  }
+
   async delete(tenantId: string, id: string) {
     await this.findOne(tenantId, id);
+    const used = await this.prisma.asset.count({ where: { id, OR: [{ releaseAsCover: { isNot: null } }, { trackAsAudio: { isNot: null } }] } });
+    if (used) throw new BadRequestException('Este arquivo está em uso em um lançamento. Troque o arquivo lá.');
     // Soft delete only: the stored master may already have been delivered to DSPs.
     await this.prisma.asset.update({
       where: { id },

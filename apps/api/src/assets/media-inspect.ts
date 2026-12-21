@@ -148,29 +148,29 @@ export const COVER_RULES = { minPx: 3_000, maxPx: 10_000 };
 
 /** Returns the reasons the master would be rejected; empty = OK. */
 export function audioProblems(info: AudioInfo | null): string[] {
-  if (!info) return ['Arquivo de audio invalido. Envie o master em WAV ou FLAC.'];
+  if (!info) return ['Arquivo de áudio inválido. Envie o master em WAV ou FLAC.'];
   const p: string[] = [];
   if (info.sampleRate < AUDIO_RULES.minSampleRate)
-    p.push(`Taxa de amostragem ${info.sampleRate} Hz: o minimo e 44.1 kHz.`);
+    p.push(`Taxa de amostragem ${info.sampleRate} Hz: o mínimo é 44,1 kHz.`);
   if (!AUDIO_RULES.bitDepths.includes(info.bitDepth))
     p.push(`Profundidade de ${info.bitDepth} bits: use 16 ou 24 bits.`);
   if (info.channels !== AUDIO_RULES.channels)
-    p.push(`${info.channels} canal(is): o master precisa ser estereo (2 canais).`);
-  if (info.durationMs === 0) p.push('O arquivo nao informa a duracao do audio: reexporte o master.');
+    p.push(`${info.channels} canal(is): o master precisa ser estéreo (2 canais).`);
+  if (info.durationMs === 0) p.push('O arquivo não informa a duração do áudio: reexporte o master.');
   else if (info.durationMs < AUDIO_RULES.minDurationMs) p.push('Faixa com menos de 2 segundos.');
   return p;
 }
 
 /** Returns the reasons the cover would be rejected; empty = OK. */
 export function coverProblems(info: ImageInfo | null): string[] {
-  if (!info) return ['Imagem invalida. Envie a capa em JPEG ou PNG.'];
+  if (!info) return ['Imagem inválida. Envie a capa em JPEG ou PNG.'];
   const p: string[] = [];
   if (info.width !== info.height) p.push(`Capa ${info.width}x${info.height}: precisa ser quadrada.`);
   if (Math.min(info.width, info.height) < COVER_RULES.minPx)
-    p.push(`Capa ${info.width}x${info.height}: o minimo e 3000x3000 px.`);
+    p.push(`Capa ${info.width}x${info.height}: o mínimo é 3000x3000 px.`);
   if (Math.max(info.width, info.height) > COVER_RULES.maxPx)
-    p.push(`Capa ${info.width}x${info.height}: o maximo e 10000x10000 px.`);
-  if (!info.rgb8) p.push('A capa precisa ser RGB 8 bits (sem CMYK, tons de cinza ou transparencia).');
+    p.push(`Capa ${info.width}x${info.height}: o máximo é 10000x10000 px.`);
+  if (!info.rgb8) p.push('A capa precisa ser RGB 8 bits (sem CMYK, tons de cinza ou transparência).');
   if (info.icc && !info.icc.srgb) p.push('O perfil de cor da capa precisa ser sRGB.');
   return p;
 }

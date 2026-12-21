@@ -1,4 +1,4 @@
-import { Controller, Get, Post, Param, Query } from '@nestjs/common';
+import { Controller, Get, Param, Query } from '@nestjs/common';
 import { ApiTags, ApiBearerAuth, ApiOperation } from '@nestjs/swagger';
 import { RoyaltiesService } from './royalties.service';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
@@ -44,12 +44,5 @@ export class RoyaltiesController {
   @ApiOperation({ summary: 'Revenue grouped by platform' })
   byPlatform(@CurrentUser() user: SessionUser, @Query() query: any) {
     return this.service.getByPlatform(user.tenantId, query);
-  }
-
-  @Post('sync')
-  @RequirePermissions('royalty:manage:tenant')
-  @ApiOperation({ summary: 'Trigger manual royalty sync' })
-  sync() {
-    return this.service.syncManual();
   }
 }

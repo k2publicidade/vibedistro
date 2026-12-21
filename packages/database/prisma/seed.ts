@@ -1,9 +1,22 @@
+import { hash } from 'bcryptjs';
 import { PrismaClient } from '../src/generated';
 
 const prisma = new PrismaClient();
 
-// Pre-computed bcrypt hash for "admin123" (10 rounds)
-const ADMIN_PASSWORD_HASH = '$2a$10$/QTk3kQBPjBSQykouGDf3Ot0KsZcvF0sY0pemNqaV92ERHqaaIMYC';
+const isLocalDatabase = /@(localhost|127\.0\.0\.1|postgres)[:/]/.test(process.env['DATABASE_URL'] ?? '');
+
+/** SEED_ADMIN_PASSWORD sets (or resets) the admin password. The well-known default exists on a local database only. */
+async function adminPasswordHash(): Promise<string | null> {
+  const password = process.env['SEED_ADMIN_PASSWORD'];
+  if (password && password.length < 12) throw new Error('SEED_ADMIN_PASSWORD precisa de ao menos 12 caracteres.');
+  if (password) return hash(password, 12);
+  return isLocalDatabase ? hash('admin123', 10) : null;
+}
+
+const CATALOG_PERMISSIONS = [
+  'artist:create', 'artist:read', 'artist:update', 'release:create', 'release:read', 'release:update',
+  'asset:create', 'asset:read', 'asset:delete', 'analytics:read', 'integration:read', 'ticket:create', 'ticket:read',
+];
 
 async function main() {
   console.log('🌱 Seeding database...');
@@ -25,6 +38,14 @@ async function main() {
     // Royalties
     { resource: 'royalty', action: 'read', scope: 'tenant' },
     { resource: 'royalty', action: 'export', scope: 'tenant' },
+    { resource: 'royalty', action: 'manage', scope: 'tenant' },
+    // Files
+    { resource: 'asset', action: 'create', scope: 'tenant' },
+    { resource: 'asset', action: 'read', scope: 'tenant' },
+    { resource: 'asset', action: 'delete', scope: 'tenant' },
+    // Streams
+    { resource: 'analytics', action: 'read', scope: 'tenant' },
+    { resource: 'analytics', action: 'manage', scope: 'tenant' },
     // Payouts
     { resource: 'payout', action: 'create', scope: 'tenant' },
     { resource: 'payout', action: 'read', scope: 'tenant' },
@@ -39,7 +60,7 @@ async function main() {
     { resource: 'ticket', action: 'read', scope: 'tenant' },
     { resource: 'ticket', action: 'update', scope: 'tenant' },
     // Audit
-    { resource: 'audit_log', action: 'read', scope: 'tenant' },
+    { resource: 'audit', action: 'read', scope: 'tenant' },
     // Tenants (global)
     { resource: 'tenant', action: 'create', scope: 'global' },
     { resource: 'tenant', action: 'read', scope: 'global' },
@@ -61,14 +82,15 @@ async function main() {
   // System roles — use findFirst + create because tenantId is nullable (upsert doesn't support null in compound unique)
   async function upsertSystemRole(slug: string, name: string, description: string) {
     const existing = await prisma.role.findFirst({ where: { slug, tenantId: null } });
-    if (existing) return existing;
+    if (existing) return prisma.role.update({ where: { id: existing.id }, data: { name, description } });
     return prisma.role.create({ data: { name, slug, isSystem: true, tenantId: null, description } });
   }
 
-  const superAdminRole = await upsertSystemRole('super_admin', 'Super Admin', 'Full platform access');
-  const labelOwnerRole = await upsertSystemRole('label_owner', 'Label Owner', 'Full access to own tenant');
-  const catalogManagerRole = await upsertSystemRole('catalog_manager', 'Catalog Manager', 'Manages releases and tracks');
-  const artistRole = await upsertSystemRole('artist', 'Artist', 'Artist with read access to own content');
+  const superAdminRole = await upsertSystemRole('super_admin', 'Administrador da plataforma', 'Acesso total');
+  const labelOwnerRole = await upsertSystemRole('label_owner', 'Dono do selo', 'Acesso total ao próprio selo');
+  const catalogManagerRole = await upsertSystemRole('catalog_manager', 'Catálogo', 'Prepara lançamentos e faixas');
+  // No permissions yet: queries are per tenant, so this role would see every artist's catalog
+  await upsertSystemRole('artist', 'Artista', 'Ainda sem acesso');
 
   // Assign all permissions to super_admin
   const allPermissions = await prisma.permission.findMany();
@@ -90,6 +112,15 @@ async function main() {
     });
   }
 
+  // catalog_manager prepares releases; approving and submitting stay with the label owner
+  for (const perm of tenantPermissions.filter((p) => CATALOG_PERMISSIONS.includes(`${p.resource}:${p.action}`))) {
+    await prisma.rolePermission.upsert({
+      where: { roleId_permissionId: { roleId: catalogManagerRole.id, permissionId: perm.id } },
+      create: { roleId: catalogManagerRole.id, permissionId: perm.id },
+      update: {},
+    });
+  }
+
   // Create default tenant
   const tenant = await prisma.tenant.upsert({
     where: { slug: 'vibedistro-sandbox' },
@@ -105,20 +136,24 @@ async function main() {
     update: {},
   });
 
-  // Create admin user (password: admin123)
-  const adminUser = await prisma.user.upsert({
-    where: { email: 'admin@vibedistro.com' },
-    create: {
-      email: 'admin@vibedistro.com',
-      passwordHash: ADMIN_PASSWORD_HASH,
-      firstName: 'Admin',
-      lastName: 'VibeDistro',
-      status: 'ACTIVE',
-      emailVerifiedAt: new Date(),
-      onboardingStatus: 'COMPLETED',
-    },
-    update: {},
-  });
+  const passwordHash = await adminPasswordHash();
+  let adminUser = await prisma.user.findUnique({ where: { email: 'admin@vibedistro.com' } });
+  if (!adminUser) {
+    if (!passwordHash) throw new Error('Defina SEED_ADMIN_PASSWORD para criar o administrador fora do ambiente local.');
+    adminUser = await prisma.user.create({
+      data: {
+        email: 'admin@vibedistro.com',
+        passwordHash,
+        firstName: 'Admin',
+        lastName: 'VibeDistro',
+        status: 'ACTIVE',
+        emailVerifiedAt: new Date(),
+        onboardingStatus: 'COMPLETED',
+      },
+    });
+  } else if (process.env['SEED_ADMIN_PASSWORD'] && passwordHash) {
+    await prisma.user.update({ where: { id: adminUser.id }, data: { passwordHash } });
+  }
 
   // Link admin to tenant with super_admin role
   await prisma.userTenant.upsert({
@@ -132,36 +167,14 @@ async function main() {
     update: {},
   });
 
-  // Create Revelator integration connection
-  await prisma.integrationConnection.upsert({
-    where: {
-      tenantId_provider_environment: {
-        tenantId: tenant.id,
-        provider: 'revelator',
-        environment: 'SANDBOX',
-      },
-    },
-    create: {
-      tenantId: tenant.id,
-      provider: 'revelator',
-      environment: 'SANDBOX',
-      enabled: true,
-      config: {
-        enterpriseId: 893945,
-        partnerApiKey: '53ad6a23-5436-4461-a523-0d3b90b82701',
-      },
-    },
-    update: {},
-  });
-
   // Create tenant branding
   await prisma.tenantBranding.upsert({
     where: { tenantId: tenant.id },
     create: {
       tenantId: tenant.id,
-      primaryColor: '#6366f1',
-      secondaryColor: '#8b5cf6',
-      accentColor: '#06b6d4',
+      primaryColor: '#DF1E0C',
+      secondaryColor: '#000000',
+      accentColor: '#FF5C43',
       supportEmail: 'suporte@vibedistro.com',
     },
     update: {},
@@ -171,7 +184,7 @@ async function main() {
   console.log(`  Permissions: ${allPermissions.length}`);
   console.log(`  Roles: super_admin, label_owner, catalog_manager, artist`);
   console.log(`  Tenant: ${tenant.slug} (${tenant.id})`);
-  console.log(`  Admin: admin@vibedistro.com / admin123`);
+  console.log('  Admin: admin@vibedistro.com');
 }
 
 main()

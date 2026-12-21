@@ -1,9 +1,10 @@
-import { syncReleaseProcessor, type DdexSettings } from './sync-release.processor';
+import { releaseFailedSubmit, syncReleaseProcessor, type DdexSettings } from './sync-release.processor';
 
 const asset = (over: object) => ({ storageKey: 'k', checksum: 'c'.repeat(64), fileSizeBytes: 10n, deletedAt: null, ...over });
 
 const release = {
   id: 'rel-1',
+  status: 'SUBMITTED',
   title: 'Verao',
   version: null,
   releaseType: 'SINGLE',
@@ -65,6 +66,13 @@ describe('syncReleaseProcessor submit', () => {
     expect(storage.put).not.toHaveBeenCalled();
   });
 
+  it('does not package a release that was reopened meanwhile', async () => {
+    const { prisma, storage, run } = setup();
+    prisma.release.findFirst.mockResolvedValue({ ...release, status: 'CHANGES_REQUESTED' });
+    await run();
+    expect(storage.put).not.toHaveBeenCalled();
+  });
+
   it('records the failure even on a first delivery, then rethrows so BullMQ retries', async () => {
     const { prisma, storage, run } = setup();
     await expect(run({ ...ddex, sender: { dpid: '', name: 'X' } })).rejects.toThrow(/DDEX_SENDER_DPID/);
@@ -74,5 +82,37 @@ describe('syncReleaseProcessor submit', () => {
         create: expect.objectContaining({ syncStatus: 'FAILED', lastErrorMessage: expect.stringMatching(/DDEX_SENDER_DPID/) }),
       }),
     );
+  });
+});
+
+describe('releaseFailedSubmit', () => {
+  const failed = (finishedOn?: number) => ({ data: job.data, finishedOn }) as any;
+  const setupDb = (count = 1) => ({
+    release: { updateMany: jest.fn().mockResolvedValue({ count }), findUnique: jest.fn().mockResolvedValue({ title: 'Verao', createdBy: 'u1' }) },
+    notification: { create: jest.fn() },
+    auditLog: { create: jest.fn() },
+  });
+
+  it('keeps the release submitted while there are attempts left', async () => {
+    const db = setupDb();
+    await releaseFailedSubmit(failed(), db as any);
+    expect(db.release.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('reopens the release and tells its author after the last attempt', async () => {
+    const db = setupDb();
+    await releaseFailedSubmit(failed(1), db as any);
+    expect(db.release.updateMany).toHaveBeenCalledWith({
+      where: { id: 'rel-1', tenantId: 't1', status: 'SUBMITTED' },
+      data: { status: 'APPROVED' },
+    });
+    expect(db.notification.create).toHaveBeenCalledTimes(1);
+    expect(db.auditLog.create).toHaveBeenCalledTimes(1);
+  });
+
+  it('leaves a release alone if someone already moved it on', async () => {
+    const db = setupDb(0);
+    await releaseFailedSubmit(failed(1), db as any);
+    expect(db.notification.create).not.toHaveBeenCalled();
   });
 });

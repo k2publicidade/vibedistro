@@ -123,12 +123,13 @@ describe('media-inspect', () => {
 
 describe('AssetsService', () => {
   let service: AssetsService;
-  let prisma: { asset: { create: jest.Mock; findFirst: jest.Mock; update: jest.Mock } };
+  let prisma: { asset: { create: jest.Mock; findFirst: jest.Mock; update: jest.Mock; count: jest.Mock } };
   let storage: { provider: string; bucket: string; put: jest.Mock; getStream: jest.Mock };
 
   beforeEach(async () => {
     prisma = {
       asset: {
+        count: jest.fn().mockResolvedValue(0),
         create: jest.fn().mockImplementation(({ data }) => ({ id: 'asset-1', createdAt: new Date(), ...data })),
         findFirst: jest.fn(),
         update: jest.fn(),
@@ -247,6 +248,13 @@ describe('AssetsService', () => {
       expect(prisma.asset.update).toHaveBeenCalledWith(
         expect.objectContaining({ data: expect.objectContaining({ deletedAt: expect.any(Date) }) }),
       );
+    });
+
+    it('refuses to delete a file a release still uses', async () => {
+      prisma.asset.findFirst.mockResolvedValue({ id: 'asset-1' });
+      prisma.asset.count.mockResolvedValue(1);
+      await expect(service.delete('tenant-1', 'asset-1')).rejects.toThrow(/em uso/);
+      expect(prisma.asset.update).not.toHaveBeenCalled();
     });
 
     it('throws NotFoundException for a missing asset', async () => {

@@ -1,4 +1,4 @@
-import { Controller, Get, Post, Query } from '@nestjs/common';
+import { Controller, Get, Query } from '@nestjs/common';
 import { ApiTags, ApiBearerAuth, ApiOperation } from '@nestjs/swagger';
 import { AnalyticsService } from './analytics.service';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
@@ -15,7 +15,7 @@ export class AnalyticsController {
   @RequirePermissions('analytics:read:tenant')
   @ApiOperation({ summary: 'Aggregate KPIs overview' })
   overview(@CurrentUser() user: SessionUser, @Query('period') period?: string) {
-    return this.service.getOverview(user.tenantId, (period as any) ?? '30d');
+    return this.service.getOverview(user.tenantId, period);
   }
 
   @Get('streams')
@@ -44,12 +44,5 @@ export class AnalyticsController {
   @ApiOperation({ summary: 'Streams grouped by platform' })
   platforms(@CurrentUser() user: SessionUser, @Query() query: any) {
     return this.service.getPlatforms(user.tenantId, query);
-  }
-
-  @Post('sync')
-  @RequirePermissions('analytics:manage:tenant')
-  @ApiOperation({ summary: 'Trigger manual analytics sync' })
-  sync() {
-    return this.service.syncManual();
   }
 }

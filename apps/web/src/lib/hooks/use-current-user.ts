@@ -1,29 +1,18 @@
 'use client';
 
-import { useSyncExternalStore } from 'react';
+import { useMemo, useSyncExternalStore } from 'react';
 
 export interface CurrentUser {
   id: string;
   email: string;
+  firstName?: string | null;
   tenantId: string;
   roleSlug: string;
   permissions: string[];
 }
 
-function getSnapshot(): CurrentUser | null {
-  if (typeof window === 'undefined') return null;
-  const raw = localStorage.getItem('user');
-  if (!raw) return null;
-  try {
-    return JSON.parse(raw) as CurrentUser;
-  } catch {
-    return null;
-  }
-}
-
-function getServerSnapshot(): CurrentUser | null {
-  return null;
-}
+/** The raw string: React compares snapshots by identity, and a freshly parsed object is always a new one. */
+const getSnapshot = () => localStorage.getItem('user');
 
 function subscribe(callback: () => void): () => void {
   window.addEventListener('storage', callback);
@@ -31,5 +20,18 @@ function subscribe(callback: () => void): () => void {
 }
 
 export function useCurrentUser(): CurrentUser | null {
-  return useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
+  const raw = useSyncExternalStore(subscribe, getSnapshot, () => null);
+  return useMemo(() => {
+    try {
+      return raw ? (JSON.parse(raw) as CurrentUser) : null;
+    } catch {
+      return null;
+    }
+  }, [raw]);
+}
+
+/** Same rule as the API's guard. It only decides what to show; the API still checks every request. */
+export function useCan(permission: string): boolean {
+  const user = useCurrentUser();
+  return !!user && (user.roleSlug === 'super_admin' || user.permissions.includes(permission));
 }

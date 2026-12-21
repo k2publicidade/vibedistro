@@ -98,20 +98,20 @@ describe('buildDeliveryPackage', () => {
       releaseTracks: [{ track: { ...release().releaseTracks[0]!.track, isrc: null, audioAsset: null } }],
     });
     expect(deliveryProblems(bad)).toEqual([
-      'Release sem UPC/EAN.',
-      'Release sem genero.',
-      'Capa ausente ou nao validada.',
+      'Falta o UPC/EAN.',
+      'Falta o gênero.',
+      'Falta a capa.',
       'Faixa 1 sem ISRC.',
-      'Faixa 1 sem master validado.',
+      'Faixa 1 sem master.',
     ]);
-    expect(() => buildDeliveryPackage(bad, opts)).toThrow(/nao pode ser entregue/);
+    expect(() => buildDeliveryPackage(bad, opts)).toThrow(/não pode ser entregue/);
   });
 
   it('never delivers a deleted master or cover', () => {
     const r = release();
     r.coverAsset!.deletedAt = new Date();
     r.releaseTracks[0]!.track.audioAsset!.deletedAt = new Date();
-    expect(deliveryProblems(r)).toEqual(['Capa ausente ou nao validada.', 'Faixa 1 sem master validado.']);
+    expect(deliveryProblems(r)).toEqual(['Falta a capa.', 'Faixa 1 sem master.']);
   });
 
   it('uses a sortable UTC timestamp as batch id', () => {

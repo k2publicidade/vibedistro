@@ -8,7 +8,7 @@ Caminho no GitHub: **Settings -> Secrets and variables -> Actions**
 
 | Nome | Valor | Onde pegar |
 |---|---|---|
-| `DATABASE_URL` | `postgresql://postgres:Vibedistro%402026@db.esfswikxzujkojiiioui.supabase.co:5432/postgres` | `.env.production` linha 13 |
+| `DATABASE_URL` | `postgresql://postgres:<SENHA>@db.<REF>.supabase.co:5432/postgres` | `.env.production` linha 13 |
 | `VERCEL_TOKEN` | token pessoal | vercel.com -> Account Settings -> Tokens -> **Create** (scope: full account) |
 | `VERCEL_ORG_ID` | `team_xxx` ou `user_xxx` | apos rodar `vercel link` -> ver `.vercel/project.json` |
 | `VERCEL_PROJECT_ID` | `prj_xxx` | idem, `.vercel/project.json` |
@@ -43,7 +43,6 @@ Agora no Vercel dashboard -> Project `vibedistro` -> Settings -> **Environment V
 NEXT_PUBLIC_API_URL            = https://vibedistro-api.onrender.com
 NEXT_PUBLIC_APP_URL            = https://vibedistro.vercel.app
 NEXT_PUBLIC_APP_NAME           = VibeDistro
-NEXT_PUBLIC_REVELATOR_ENVIRONMENT = sandbox
 ```
 
 ### b) Aplicar Render blueprint e obter SERVICE ID

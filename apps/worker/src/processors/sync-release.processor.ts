@@ -28,6 +28,47 @@ export function ddexSettingsFromEnv(env: NodeJS.ProcessEnv): DdexSettings {
   };
 }
 
+/**
+ * After the last failed attempt nothing will move the release anymore, so it goes back to APPROVED:
+ * the user sees the delivery error and can send it again.
+ */
+export async function releaseFailedSubmit(
+  job: Pick<Job<SyncReleaseJobData>, 'data' | 'finishedOn'>,
+  prisma: PrismaClient,
+): Promise<void> {
+  const { releaseId, tenantId, action } = job.data;
+  // finishedOn, not the attempt count: a job whose worker died twice also ends here, with attempts left
+  if (action !== 'submit' || !job.finishedOn) return;
+  const { count } = await prisma.release.updateMany({
+    where: { id: releaseId, tenantId, status: 'SUBMITTED' },
+    data: { status: 'APPROVED' },
+  });
+  if (!count) return;
+  await prisma.auditLog.create({
+    data: {
+      tenantId,
+      action: 'release.status_changed',
+      resource: 'Release',
+      resourceId: releaseId,
+      before: { status: 'SUBMITTED' },
+      after: { status: 'APPROVED', note: 'A entrega falhou. Veja o motivo em Lojas e envie de novo.' },
+    },
+  });
+  const release = await prisma.release.findUnique({ where: { id: releaseId }, select: { title: true, createdBy: true } });
+  if (!release?.createdBy) return;
+  await prisma.notification.create({
+    data: {
+      tenantId,
+      userId: release.createdBy,
+      type: 'SYNC_FAILED',
+      channel: 'IN_APP',
+      title: `${release.title}: a entrega falhou`,
+      body: 'Veja o motivo na página do lançamento e envie de novo.',
+      data: { releaseId },
+    },
+  });
+}
+
 export async function syncReleaseProcessor(
   job: Job<SyncReleaseJobData>,
   prisma: PrismaClient,
@@ -71,22 +112,26 @@ export async function syncReleaseProcessor(
     },
   });
   if (!release) throw new Error(`Release ${releaseId} not found`);
+  if (release.status !== 'SUBMITTED') {
+    console.warn(`[sync-release] release=${releaseId} is ${release.status}, nothing to deliver`);
+    return;
+  }
 
   const targets = release.dspProfiles.filter((d) => d.enabled && DSP_RECIPIENTS[d.dspName]);
   if (!targets.length) {
     throw new Error(
-      `Release ${releaseId}: nenhuma DSP com entrega direta configurada (disponiveis: ${Object.keys(DSP_RECIPIENTS).join(', ')}).`,
+      `Release ${releaseId}: nenhuma loja com entrega direta selecionada (disponíveis: ${Object.keys(DSP_RECIPIENTS).join(', ')}).`,
     );
   }
 
   const environment: 'PRODUCTION' | 'SANDBOX' = ddex.controlType === 'LiveMessage' ? 'PRODUCTION' : 'SANDBOX';
-  // One row per release and DSP; the UPC is the DSP-facing id (falls back to our id if it is missing)
+  // One row per release and DSP. Keyed by our id: a UPC can move to another release, even of another tenant
   const mappingKey = (provider: string) => ({
     provider_environment_entityType_externalId: {
       provider,
       environment,
       entityType: 'release',
-      externalId: release.upc ?? release.id,
+      externalId: release.id,
     },
   });
 
@@ -101,7 +146,7 @@ export async function syncReleaseProcessor(
 
     try {
       if (!ddex.sender.dpid) {
-        throw new Error('DDEX_SENDER_DPID nao configurado: registre a distribuidora no DDEX para obter o DPID.');
+        throw new Error('DDEX_SENDER_DPID não configurado: registre a distribuidora no DDEX para obter o DPID.');
       }
       const pkg = buildDeliveryPackage(release, {
         ...ddex,
@@ -126,7 +171,7 @@ export async function syncReleaseProcessor(
           provider: providerName,
           environment,
           entityType: 'release',
-          externalId: release.upc ?? release.id,
+          externalId: release.id,
           externalReference: base,
           syncStatus: 'PENDING',
           lastSyncedAt: new Date(),
@@ -151,7 +196,7 @@ export async function syncReleaseProcessor(
           provider: providerName,
           environment,
           entityType: 'release',
-          externalId: release.upc ?? release.id,
+          externalId: release.id,
           syncStatus: 'FAILED',
           lastErrorMessage: message,
           lastSyncedAt: new Date(),

@@ -1,10 +1,6 @@
 'use client';
 
-import {
-  useQuery,
-  useMutation,
-  type UseQueryOptions,
-} from '@tanstack/react-query';
+import { useQuery, type UseQueryOptions } from '@tanstack/react-query';
 import { apiClient } from '../api-client';
 import type {
   AnalyticsOverview,
@@ -133,18 +129,5 @@ export function useAnalyticsPlatforms(
         getToken(),
       ),
     ...options,
-  });
-}
-
-// ---- Mutations ----
-
-export function useSyncAnalytics() {
-  return useMutation({
-    mutationFn: () =>
-      apiClient.post<{ jobId: string }>(
-        '/analytics/sync',
-        {},
-        getToken(),
-      ),
   });
 }

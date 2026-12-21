@@ -1,5 +1,7 @@
 # VibeDistro — Guia de Deploy em Produção
 
+> Alternativa com Railway. O caminho em uso é Render: veja `RUNBOOK.md`.
+
 **Stack:** Next.js (Vercel) + NestJS (Railway) + Worker BullMQ (Railway) + Postgres (Supabase) + Redis (Upstash) + R2 (Cloudflare)
 
 **Domínio web:** https://vibedistro.vercel.app
@@ -13,8 +15,7 @@
 3. Provisionar Cloudflare R2 (Storage)
 4. Deploy API + Worker no Railway
 5. Deploy Web no Vercel
-6. Configurar webhook Revelator
-7. Smoke test
+6. Conferir
 
 ---
 
@@ -30,9 +31,9 @@
 3. **IMPORTANTE:** usar a connection string **com pooler** para serverless: `Connection string → Transaction (port 6543)` — para a API use Session (port 5432) por causa das transactions do Prisma.
 4. Salvar como `DATABASE_URL`.
 
-**Rodar migrations** (após Railway provisionar o serviço, ou local apontando para Supabase):
+**Criar as tabelas** (o projeto usa `db push`, sem pasta de migrations):
 ```bash
-DATABASE_URL="postgresql://..." npx -w packages/database prisma migrate deploy
+DATABASE_URL="postgresql://..." npx -w packages/database prisma db push
 ```
 
 ---
@@ -103,25 +104,24 @@ DATABASE_URL="postgresql://..." npx -w packages/database prisma migrate deploy
   STORAGE_ACCESS_KEY_ID=<R2>
   STORAGE_SECRET_ACCESS_KEY=<R2>
   STORAGE_PUBLIC_URL=<R2 pub URL>
-  REVELATOR_ENABLED=true
-  REVELATOR_ENVIRONMENT=sandbox
-  REVELATOR_API_URL=https://api.revelator.com
-  REVELATOR_PARTNER_API_KEY=53ad6a23-5436-4461-a523-0d3b90b82701
-  REVELATOR_PARTNER_USER_ID=XASKz2yXy8VBFz8Oe8Adlz1Vl3Dt4k
-  REVELATOR_ENTERPRISE_ID=893945
-  REVELATOR_WEBHOOK_SECRET=<gerar com: openssl rand -hex 32>
+  REVELATOR_ENABLED=false
+  DDEX_SENDER_DPID=<DPID da distribuidora>
+  DDEX_SENDER_NAME=VibeDistro
+  DDEX_MESSAGE_CONTROL_TYPE=TestMessage
+  DDEX_AVS_VERSION_ID=4
+  ISRC_REGISTRANT_PREFIX=<código de registrante, ex.: BRABC>
   ```
 
 ### Service 2: `worker`
 - Mesmo repo, Dockerfile path `apps/worker/Dockerfile`
 - **Sem domínio** (worker não recebe HTTP)
-- Variables: copiar **as mesmas** do service `api` (mesma DB/Redis/Revelator), exceto `PORT` e `JWT_*` (worker não precisa).
+- Variables: copiar **as mesmas** do service `api` (mesmo banco, Redis, storage e DDEX), exceto `PORT` e `JWT_*` (worker não precisa).
 
 ### Migration
 Após API subir pela 1ª vez, abrir Railway shell do `api` e rodar:
 ```bash
-npx -w packages/database prisma migrate deploy
-npx -w packages/database prisma db seed   # opcional, se houver seed
+npx -w packages/database prisma db push
+SEED_ADMIN_PASSWORD='<12+ caracteres>' npm run db:seed
 ```
 
 ---
@@ -138,36 +138,15 @@ npx -w packages/database prisma db seed   # opcional, se houver seed
    NEXT_PUBLIC_API_URL=https://<railway-api-domain>
    NEXT_PUBLIC_APP_URL=https://vibedistro.vercel.app
    NEXT_PUBLIC_APP_NAME=VibeDistro
-   NEXT_PUBLIC_REVELATOR_ENVIRONMENT=sandbox
    ```
 4. Deploy. Após primeiro deploy:
    - Settings → Domains → confirmar `vibedistro.vercel.app` (domínio default)
 
 ---
 
-## 6. Webhook Revelator
+## 6. Conferir
 
-1. Acessar dashboard Revelator (sandbox)
-2. Configurar webhook URL: `https://<railway-api-domain>/api/v1/webhooks/revelator`
-3. Secret: usar o mesmo `REVELATOR_WEBHOOK_SECRET` definido na API
-4. Eventos: assinar todos (release.status, royalty.report, etc.)
-
----
-
-## 7. Smoke Test (fluxo end-to-end)
-
-1. Abrir https://vibedistro.vercel.app/login
-2. Login (criar primeiro tenant via seed ou endpoint de bootstrap)
-3. `/artists` → criar artista
-4. `/releases/new` → wizard:
-   - Step 1: metadados
-   - Step 2: upload cover (verificar que sobe pra R2 — checar bucket)
-   - Step 3: adicionar tracks + upload audio
-   - Step 4: revisar e submeter
-5. Verificar em `/releases/[id]` que status mudou para SUBMITTED
-6. Verificar em `/integrations` que sync rodou
-7. Em Revelator sandbox: confirmar release recebido
-8. Aguardar webhook chegar e validar status atualizou
+Siga o "Passo 5" do `RUNBOOK.md`.
 
 ---
 

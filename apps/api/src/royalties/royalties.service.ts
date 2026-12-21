@@ -1,53 +1,64 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../database/prisma.service';
 
+const REVENUE = { streams: true, grossRevenueCents: true, netRevenueCents: true } as const;
+
+const revenue = (sum: { streams: bigint | null; grossRevenueCents: bigint | null; netRevenueCents: bigint | null }) => ({
+  streams: Number(sum.streams ?? 0),
+  gross: Number(sum.grossRevenueCents ?? 0),
+  net: Number(sum.netRevenueCents ?? 0),
+});
+
+/** Adds each row's share of the gross revenue in its own currency, largest first. */
+function withShare<T extends { currency: string; gross: number }>(rows: T[]) {
+  const totals = new Map<string, number>();
+  for (const r of rows) totals.set(r.currency, (totals.get(r.currency) ?? 0) + r.gross);
+  return rows
+    .map((r) => ({ ...r, percentage: totals.get(r.currency) ? (r.gross / totals.get(r.currency)!) * 100 : 0 }))
+    .sort((a, b) => b.gross - a.gross);
+}
+
+/** Stores report in different currencies, so amounts are never added up across them. */
 @Injectable()
 export class RoyaltiesService {
   constructor(private readonly prisma: PrismaService) {}
 
   async getSummary(tenantId: string, query: { period?: string }) {
-    const { period } = query;
+    const where = { tenantId, ...(query.period && { period: query.period }) };
 
-    const where = {
-      tenantId,
-      ...(period && { period }),
-    };
-
-    const [totals, pendingStatements, finalStatements] = await Promise.all([
-      this.prisma.royaltyEntry.aggregate({
-        where,
-        _sum: { grossRevenueCents: true, netRevenueCents: true },
-      }),
+    const [entries, statements, periods] = await Promise.all([
+      this.prisma.royaltyEntry.groupBy({ by: ['currency'], where, _sum: REVENUE }),
+      this.prisma.royaltyStatement.groupBy({ by: ['currency', 'status'], where, _sum: { totalRevenueCents: true } }),
       this.prisma.royaltyStatement.findMany({
-        where: { tenantId, ...(period && { period }), status: { not: 'FINAL' } },
-        select: { totalRevenueCents: true },
-      }),
-      this.prisma.royaltyStatement.findMany({
-        where: { tenantId, ...(period && { period }), status: 'FINAL' },
-        select: { totalRevenueCents: true },
+        where: { tenantId },
+        distinct: ['period'],
+        select: { period: true },
+        orderBy: { period: 'desc' },
       }),
     ]);
 
-    const pendingCents = pendingStatements.reduce((sum, s) => sum + Number(s.totalRevenueCents), 0);
-    const paidCents = finalStatements.reduce((sum, s) => sum + Number(s.totalRevenueCents), 0);
-
-    const grossRevenue = Number(totals._sum.grossRevenueCents ?? 0);
-    const netRevenue = Number(totals._sum.netRevenueCents ?? 0);
+    const currencies = [...new Set([...statements, ...entries].map((r) => r.currency))].sort();
+    const statementTotal = (currency: string, final: boolean) =>
+      statements
+        .filter((s) => s.currency === currency && (s.status === 'FINAL') === final)
+        .reduce((sum, s) => sum + Number(s._sum.totalRevenueCents ?? 0), 0);
 
     return {
-      grossRevenue,
-      netRevenue,
-      pending: pendingCents,
-      paid: paidCents,
-      deltas: {
-        grossRevenue: 0,
-        netRevenue: 0,
-      },
-      period: period ?? 'all',
+      periods: periods.map((p) => p.period),
+      totals: currencies.map((currency) => {
+        const entry = entries.find((e) => e.currency === currency);
+        return {
+          currency,
+          gross: Number(entry?._sum.grossRevenueCents ?? 0),
+          net: Number(entry?._sum.netRevenueCents ?? 0),
+          open: statementTotal(currency, false),
+          closed: statementTotal(currency, true),
+        };
+      }),
     };
   }
 
-  async getStatements(tenantId: string, query: { page?: number; perPage?: number; period?: string; artistId?: string; status?: string }) {
+  async getStatements(tenantId: string, query: { page?: number; perPage?: number; period?: string; status?: string }) {
     const { period, status } = query;
     const page = Number(query.page) || 1;
     const perPage = Number(query.perPage) || 20;
@@ -65,7 +76,6 @@ export class RoyaltiesService {
         skip,
         take: perPage,
         orderBy: { createdAt: 'desc' as const },
-        include: { _count: { select: { entries: true } } },
       }),
       this.prisma.royaltyStatement.count({ where }),
     ]);
@@ -77,7 +87,6 @@ export class RoyaltiesService {
         status: s.status,
         totalRevenueCents: Number(s.totalRevenueCents),
         currency: s.currency,
-        entriesCount: s._count.entries,
         processedAt: s.processedAt,
         finalizedAt: s.finalizedAt,
         createdAt: s.createdAt,
@@ -89,36 +98,17 @@ export class RoyaltiesService {
   async getStatementDetail(tenantId: string, id: string) {
     const statement = await this.prisma.royaltyStatement.findFirst({
       where: { id, tenantId },
-      include: {
-        entries: {
-          orderBy: { createdAt: 'desc' as const },
-          take: 500,
-        },
-      },
+      // shortcut: sends every line, so totals and the CSV are complete; page it when statements pass ~20k lines
+      include: { entries: { orderBy: { grossRevenueCents: 'desc' as const } } },
     });
-    if (!statement) throw new NotFoundException('Statement not found');
+    if (!statement) throw new NotFoundException('Extrato não encontrado.');
 
-    // Enrich entries with track/release data
-    const isrcs = statement.entries.map((e) => e.trackIsrc).filter(Boolean) as string[];
-    const upcs = statement.entries.map((e) => e.releaseUpc).filter(Boolean) as string[];
-
-    const [tracks, releases] = await Promise.all([
-      isrcs.length > 0
-        ? this.prisma.track.findMany({
-            where: { isrc: { in: isrcs } },
-            select: { isrc: true, title: true },
-          })
-        : [],
-      upcs.length > 0
-        ? this.prisma.release.findMany({
-            where: { upc: { in: upcs } },
-            select: { upc: true, title: true, artist: { select: { stageName: true } } },
-          })
-        : [],
-    ]);
-
-    const trackMap = new Map(tracks.map((t): [string | null, string] => [t.isrc, t.title]));
-    const releaseMap = new Map(releases.map((r): [string | null, { title: string; artist: string }] => [r.upc, { title: r.title, artist: (r.artist as any)?.stageName ?? '' }]));
+    const isrcs = [...new Set(statement.entries.flatMap((e) => e.trackIsrc ?? []))];
+    const tracks = await this.prisma.track.findMany({
+      where: { isrc: { in: isrcs }, tenantId },
+      select: { isrc: true, title: true },
+    });
+    const titles = new Map(tracks.map((t) => [t.isrc, t.title]));
 
     return {
       id: statement.id,
@@ -128,116 +118,64 @@ export class RoyaltiesService {
       currency: statement.currency,
       processedAt: statement.processedAt,
       finalizedAt: statement.finalizedAt,
+      createdAt: statement.createdAt,
       entries: statement.entries.map((e) => ({
         id: e.id,
         trackIsrc: e.trackIsrc,
-        trackTitle: e.trackIsrc ? trackMap.get(e.trackIsrc) ?? null : null,
+        trackTitle: titles.get(e.trackIsrc) ?? null,
         releaseUpc: e.releaseUpc,
-        releaseTitle: e.releaseUpc ? releaseMap.get(e.releaseUpc)?.title ?? null : null,
-        artistName: e.releaseUpc ? releaseMap.get(e.releaseUpc)?.artist ?? null : null,
         dspName: e.dspName,
         territory: e.territory,
         period: e.period,
+        currency: e.currency,
         streams: Number(e.streams),
         grossRevenueCents: Number(e.grossRevenueCents),
         netRevenueCents: Number(e.netRevenueCents),
-        platformFeeCents: Number(e.platformFeeCents),
       })),
     };
   }
 
   async getByArtist(tenantId: string, query: { period?: string }) {
-    const { period } = query;
-
-    const entries = await this.prisma.royaltyEntry.findMany({
-      where: { tenantId, ...(period && { period }), trackIsrc: { not: null } },
-      select: { trackIsrc: true, grossRevenueCents: true, netRevenueCents: true, streams: true },
+    const rows = await this.prisma.royaltyEntry.groupBy({
+      by: ['trackIsrc', 'currency'],
+      where: { tenantId, ...(query.period && { period: query.period }) },
+      _sum: REVENUE,
     });
 
-    // Map ISRC -> Track -> ReleaseTrack -> Release -> Artist
-    const isrcs = [...new Set(entries.map((e) => e.trackIsrc).filter(Boolean))] as string[];
-
-    if (isrcs.length === 0) return { data: [] };
-
     const tracks = await this.prisma.track.findMany({
-      where: { isrc: { in: isrcs }, tenantId },
+      where: { isrc: { in: [...new Set(rows.flatMap((r) => r.trackIsrc ?? []))] }, tenantId },
       select: {
         isrc: true,
         releaseTracks: {
-          select: { release: { select: { artistId: true, artist: { select: { id: true, stageName: true } } } } },
+          select: { release: { select: { artist: { select: { id: true, stageName: true } } } } },
           take: 1,
         },
       },
     });
+    const artistOf = new Map(tracks.map((t) => [t.isrc, t.releaseTracks[0]?.release.artist]));
 
-    const isrcToArtist = new Map<string, { id: string; stageName: string }>();
-    for (const t of tracks) {
-      if (t.isrc && t.releaseTracks[0]) {
-        isrcToArtist.set(t.isrc, t.releaseTracks[0].release.artist);
-      }
+    // `artist` is null for lines whose ISRC is not in the catalog: dropping them would hide money
+    const grouped = new Map<string, { artist: { id: string; stageName: string } | null; currency: string; streams: number; gross: number; net: number }>();
+    for (const r of rows) {
+      const artist = artistOf.get(r.trackIsrc) ?? null;
+      const key = `${artist?.id}|${r.currency}`;
+      const row = grouped.get(key) ?? { artist, currency: r.currency, streams: 0, gross: 0, net: 0 };
+      const add = revenue(r._sum);
+      row.streams += add.streams;
+      row.gross += add.gross;
+      row.net += add.net;
+      grouped.set(key, row);
     }
 
-    const grouped = new Map<string, { stageName: string; streams: bigint; grossCents: bigint; netCents: bigint }>();
-    for (const e of entries) {
-      const artist = isrcToArtist.get(e.trackIsrc!);
-      if (!artist) continue;
-      const cur = grouped.get(artist.id) ?? { stageName: artist.stageName, streams: BigInt(0), grossCents: BigInt(0), netCents: BigInt(0) };
-      cur.streams += e.streams;
-      cur.grossCents += e.grossRevenueCents;
-      cur.netCents += e.netRevenueCents;
-      grouped.set(artist.id, cur);
-    }
-
-    const totalGross = Array.from(grouped.values()).reduce((s, d) => s + Number(d.grossCents), 0);
-
-    const data = Array.from(grouped.entries())
-      .map(([artistId, d]) => ({
-        artist: { id: artistId, stageName: d.stageName, avatarUrl: null },
-        releases: 0,
-        gross: Number(d.grossCents),
-        net: Number(d.netCents),
-        streams: Number(d.streams),
-        percentage: totalGross > 0 ? (Number(d.grossCents) / totalGross) * 100 : 0,
-      }))
-      .sort((a, b) => b.gross - a.gross);
-
-    return { data };
+    return { data: withShare([...grouped.values()]) };
   }
 
   async getByPlatform(tenantId: string, query: { period?: string }) {
-    const { period } = query;
-
-    const entries = await this.prisma.royaltyEntry.findMany({
-      where: { tenantId, ...(period && { period }), dspName: { not: null } },
-      select: { dspName: true, grossRevenueCents: true, netRevenueCents: true, streams: true },
+    const rows = await this.prisma.royaltyEntry.groupBy({
+      by: ['dspName', 'currency'],
+      where: { tenantId, ...(query.period && { period: query.period }) },
+      _sum: REVENUE,
     });
-
-    const grouped = new Map<string, { streams: bigint; grossCents: bigint; netCents: bigint }>();
-    for (const e of entries) {
-      const key = e.dspName!;
-      const cur = grouped.get(key) ?? { streams: BigInt(0), grossCents: BigInt(0), netCents: BigInt(0) };
-      cur.streams += e.streams;
-      cur.grossCents += e.grossRevenueCents;
-      cur.netCents += e.netRevenueCents;
-      grouped.set(key, cur);
-    }
-
-    const totalGross = Array.from(grouped.values()).reduce((s, d) => s + Number(d.grossCents), 0);
-
-    const data = Array.from(grouped.entries())
-      .map(([platform, d]) => ({
-        platform,
-        streams: Number(d.streams),
-        total: Number(d.grossCents),
-        net: Number(d.netCents),
-        percentage: totalGross > 0 ? (Number(d.grossCents) / totalGross) * 100 : 0,
-      }))
-      .sort((a, b) => b.total - a.total);
-
-    return { data };
-  }
-
-  async syncManual() {
-    return { jobId: 'manual-sync-' + Date.now() };
+    return { data: withShare(rows.map((r) => ({ platform: r.dspName, currency: r.currency, ...revenue(r._sum) }))) };
   }
 }

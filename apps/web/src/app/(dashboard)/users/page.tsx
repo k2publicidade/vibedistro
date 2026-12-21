@@ -1,447 +1,195 @@
 'use client';
 
-import React, { useState, useCallback } from 'react';
-import {
-  Users as UsersIcon,
-  Plus,
-  Search,
-  Mail,
-  Shield,
-  ChevronLeft,
-  ChevronRight,
-  Clock,
-  MoreHorizontal,
-  UserPlus,
-  X,
-} from 'lucide-react';
-import { cn } from '@/lib/cn';
-import { Skeleton } from '@/components/ui/skeleton';
+import { useState } from 'react';
+import { toast } from 'sonner';
+import { formatDateTime } from '@/lib/format';
+import { useCan, useCurrentUser } from '@/lib/hooks/use-current-user';
+import { useCancelInvite, useInvites, useRoles, useUpdateUserRole, useUsers } from '@/lib/hooks/use-users';
+import { PageHeader } from '@/components/layout/page-header';
+import { EmptyState, ErrorState, Pagination } from '@/components/layout/list-states';
 import { Button } from '@/components/ui/button';
-import { Badge } from '@/components/ui/badge';
-import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
-import {
-  Sheet,
-  SheetContent,
-  SheetHeader,
-  SheetTitle,
-  SheetDescription,
-} from '@/components/ui/sheet';
-import {
-  useUsers,
-  useInvites,
-  useInviteUser,
-  useCancelInvite,
-  useUpdateUserRole,
-} from '@/lib/hooks/use-users';
-import type { UserStatus, Invite } from '@/lib/types';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { Skeleton } from '@/components/ui/skeleton';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import type { User, UserStatus } from '@/lib/types';
+import { InviteSheet, copyInviteLink, roleName } from './_components/invite-sheet';
 
-// ---- Helpers ----
-
-const STATUS_BADGES: Record<string, { label: string; className: string }> = {
-  ACTIVE: { label: 'Ativo', className: 'bg-emerald-500/10 text-emerald-500 border-emerald-500/20' },
-  INACTIVE: { label: 'Inativo', className: 'bg-muted text-muted-foreground border-border' },
-  SUSPENDED: { label: 'Suspenso', className: 'bg-red-500/10 text-red-500 border-red-500/20' },
-  PENDING_VERIFICATION: { label: 'Verificando', className: 'bg-yellow-500/10 text-yellow-500 border-yellow-500/20' },
-  INVITED: { label: 'Convidado', className: 'bg-blue-500/10 text-blue-500 border-blue-500/20' },
+const STATUS_LABELS: Record<UserStatus, string> = {
+  ACTIVE: 'Ativo',
+  INACTIVE: 'Inativo',
+  SUSPENDED: 'Suspenso',
+  PENDING_VERIFICATION: 'E-mail não verificado',
+  INVITED: 'Convidado',
 };
-
-function getInitials(firstName: string | null, lastName: string | null, email: string): string {
-  if (firstName && lastName) return `${firstName[0]}${lastName[0]}`.toUpperCase();
-  if (firstName) return firstName.slice(0, 2).toUpperCase();
-  return email.slice(0, 2).toUpperCase();
-}
-
-function useDebounce(value: string, delay: number): string {
-  const [debounced, setDebounced] = useState(value);
-  React.useEffect(() => {
-    const handler = setTimeout(() => setDebounced(value), delay);
-    return () => clearTimeout(handler);
-  }, [value, delay]);
-  return debounced;
-}
-
-// ---- Page ----
 
 export default function UsersPage() {
   const [page, setPage] = useState(1);
-  const [searchInput, setSearchInput] = useState('');
   const [inviteOpen, setInviteOpen] = useState(false);
-  const [inviteEmail, setInviteEmail] = useState('');
-  const [inviteRole, setInviteRole] = useState('');
-
-  const users = useUsers({ page, perPage: 10 });
+  const me = useCurrentUser();
+  const users = useUsers({ page, perPage: 20 });
   const invites = useInvites();
-  const inviteMutation = useInviteUser();
-  const cancelInviteMutation = useCancelInvite();
+  const roles = useRoles().data;
+  const cancelInvite = useCancelInvite();
 
-  const usersData = users.data?.data ?? [];
-  const usersMeta = users.data?.meta;
-  const invitesRaw = invites.data as any;
-  const invitesData: Invite[] = Array.isArray(invitesRaw) ? invitesRaw : (invitesRaw?.data ?? []);
+  const isSuperAdmin = me?.roleSlug === 'super_admin';
+  const canInvite = useCan('user:create:tenant');
+  const canChangeRole = useCan('user:update:tenant');
+  const canCancelInvite = useCan('user:delete:tenant');
+  // Same rule as the API: only a super admin gives this role
+  const grantable = roles?.filter((r) => isSuperAdmin || r.slug !== 'super_admin');
 
-  const filteredUsers = searchInput
-    ? usersData.filter(
-        (u) =>
-          u.email.toLowerCase().includes(searchInput.toLowerCase()) ||
-          (u.firstName && u.firstName.toLowerCase().includes(searchInput.toLowerCase())) ||
-          (u.lastName && u.lastName.toLowerCase().includes(searchInput.toLowerCase())),
-      )
-    : usersData;
-
-  const handleInvite = useCallback(() => {
-    if (!inviteEmail || !inviteRole) return;
-    inviteMutation.mutate(
-      { email: inviteEmail, roleId: inviteRole },
-      {
-        onSuccess: () => {
-          setInviteOpen(false);
-          setInviteEmail('');
-          setInviteRole('');
-        },
-      },
-    );
-  }, [inviteEmail, inviteRole, inviteMutation]);
-
-  const handleCancelInvite = useCallback(
-    (id: string) => {
-      cancelInviteMutation.mutate(id);
-    },
-    [cancelInviteMutation],
-  );
+  const onCancelInvite = (id: string) =>
+    cancelInvite.mutate(id, {
+      onSuccess: () => toast.success('Convite cancelado'),
+      onError: (error) => toast.error(`O convite não foi cancelado. ${error.message}`),
+    });
 
   return (
-    <div className="space-y-6">
-      {/* Header */}
-      <div className="flex items-center justify-between">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight">Usuarios</h1>
-          <p className="text-sm text-muted-foreground mt-1">
-            Gerencie membros da equipe e convites
-          </p>
-        </div>
-        <Button onClick={() => setInviteOpen(true)} className="gap-2 glow-orange">
-          <UserPlus className="h-4 w-4" />
-          Convidar
-        </Button>
-      </div>
+    <>
+      <PageHeader title="Equipe" count={users.data?.meta.total}>
+        {canInvite && <Button size="lg" onClick={() => setInviteOpen(true)}>Convidar pessoa</Button>}
+      </PageHeader>
 
-      <Tabs defaultValue="members" className="space-y-6">
+      <Tabs defaultValue="members">
         <TabsList>
-          <TabsTrigger value="members" className="gap-1.5">
-            <UsersIcon className="h-3.5 w-3.5" />
-            Membros
-            {usersMeta?.total != null && (
-              <span className="ml-1 text-xs text-muted-foreground">({usersMeta.total})</span>
-            )}
-          </TabsTrigger>
-          <TabsTrigger value="invites" className="gap-1.5">
-            <Mail className="h-3.5 w-3.5" />
-            Convites
-            {invitesData.length > 0 && (
-              <span className="ml-1 text-xs text-muted-foreground">({invitesData.length})</span>
-            )}
-          </TabsTrigger>
+          <TabsTrigger value="members">Pessoas</TabsTrigger>
+          <TabsTrigger value="invites">Convites pendentes{invites.data?.length ? ` (${invites.data.length})` : ''}</TabsTrigger>
         </TabsList>
 
-        {/* Members Tab */}
         <TabsContent value="members">
-          {/* Search */}
-          <div className="flex items-center gap-2.5 w-full sm:max-w-sm px-3 py-2 rounded-lg bg-secondary/60 border border-border/30 focus-within:border-primary/30 transition-all mb-4">
-            <Search className="h-3.5 w-3.5 text-muted-foreground flex-shrink-0" />
-            <input
-              type="search"
-              placeholder="Buscar usuarios..."
-              value={searchInput}
-              onChange={(e) => setSearchInput(e.target.value)}
-              className="flex-1 bg-transparent text-sm outline-none placeholder:text-muted-foreground/50"
-            />
-          </div>
-
-          <div className="card-elevated rounded-xl">
-            {users.isLoading ? (
-              <div className="p-5 space-y-3">
-                {Array.from({ length: 5 }).map((_, i) => (
-                  <div key={i} className="flex items-center gap-3">
-                    <Skeleton className="w-10 h-10 rounded-full" />
-                    <div className="flex-1 space-y-2">
-                      <Skeleton className="h-4 w-32" />
-                      <Skeleton className="h-3 w-48" />
-                    </div>
-                    <Skeleton className="h-5 w-16 rounded-full" />
-                  </div>
-                ))}
-              </div>
-            ) : filteredUsers.length === 0 ? (
-              <div className="flex flex-col items-center justify-center py-16 text-center">
-                <UsersIcon className="h-8 w-8 text-muted-foreground mb-2" />
-                <p className="text-sm text-muted-foreground">
-                  {searchInput ? 'Nenhum usuario encontrado' : 'Nenhum membro na equipe'}
-                </p>
-              </div>
-            ) : (
-              <div className="overflow-auto">
-                <table className="w-full text-sm">
-                  <thead>
-                    <tr className="border-b border-border">
-                      <th className="text-left text-xs font-medium text-muted-foreground p-4">Usuario</th>
-                      <th className="text-left text-xs font-medium text-muted-foreground p-4 hidden sm:table-cell">Role</th>
-                      <th className="text-left text-xs font-medium text-muted-foreground p-4 hidden md:table-cell">Status</th>
-                      <th className="text-left text-xs font-medium text-muted-foreground p-4 hidden lg:table-cell">Ultimo Login</th>
-                      <th className="text-left text-xs font-medium text-muted-foreground p-4 hidden lg:table-cell">MFA</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {filteredUsers.map((user) => {
-                      const statusCfg = STATUS_BADGES[user.status] ?? { label: 'Ativo', className: 'bg-emerald-500/10 text-emerald-500 border-emerald-500/20' };
-                      const initials = getInitials(user.firstName, user.lastName, user.email);
-                      const roleName = user.roles?.[0]?.role?.name ?? '—';
-                      const isOwner = user.roles?.[0]?.isOwner ?? false;
+          {users.isError ? (
+            <ErrorState error={users.error} onRetry={users.refetch} />
+          ) : (
+            <Table>
+              <TableHeader>
+                <TableRow className="hover:bg-transparent">
+                  <TableHead>Pessoa</TableHead>
+                  <TableHead className="w-44 sm:w-64">Perfil</TableHead>
+                  <TableHead className="hidden sm:table-cell">Status</TableHead>
+                  <TableHead className="hidden md:table-cell">Último acesso</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {users.isLoading
+                  ? <LoadingRows columns={4} />
+                  : users.data?.data.map((u) => {
+                      const role = u.tenants?.[0]?.role;
+                      const name = [u.firstName, u.lastName].filter(Boolean).join(' ') || u.email;
+                      const editable = canChangeRole && u.id !== me?.id && (isSuperAdmin || role?.slug !== 'super_admin');
                       return (
-                        <tr
-                          key={user.id}
-                          className="border-b border-border/50 last:border-0 hover:bg-secondary/50 transition-colors"
-                        >
-                          <td className="p-4">
-                            <div className="flex items-center gap-3">
-                              {user.avatarUrl ? (
-                                <img
-                                  src={user.avatarUrl}
-                                  alt={user.email}
-                                  className="w-9 h-9 rounded-full object-cover"
-                                />
-                              ) : (
-                                <div className="w-9 h-9 rounded-full bg-gradient-to-br from-primary/80 to-orange-600 flex items-center justify-center text-xs font-bold text-white">
-                                  {initials}
-                                </div>
-                              )}
-                              <div className="min-w-0">
-                                <p className="font-medium text-sm truncate">
-                                  {user.firstName
-                                    ? `${user.firstName} ${user.lastName ?? ''}`
-                                    : user.email}
-                                </p>
-                                <p className="text-xs text-muted-foreground truncate">{user.email}</p>
-                              </div>
-                            </div>
-                          </td>
-                          <td className="p-4 hidden sm:table-cell">
-                            <div className="flex items-center gap-1.5">
-                              <Shield className="h-3.5 w-3.5 text-muted-foreground" />
-                              <span className="text-sm">{roleName}</span>
-                              {isOwner && (
-                                <Badge variant="outline" className="text-[10px] bg-primary/10 text-primary border-primary/20">
-                                  Owner
-                                </Badge>
-                              )}
-                            </div>
-                          </td>
-                          <td className="p-4 hidden md:table-cell">
-                            <Badge variant="outline" className={cn('text-[10px]', statusCfg.className)}>
-                              {statusCfg.label}
-                            </Badge>
-                          </td>
-                          <td className="p-4 hidden lg:table-cell text-xs text-muted-foreground">
-                            {user.lastLoginAt
-                              ? new Intl.DateTimeFormat('pt-BR', {
-                                  day: '2-digit',
-                                  month: 'short',
-                                  hour: '2-digit',
-                                  minute: '2-digit',
-                                }).format(new Date(user.lastLoginAt))
-                              : 'Nunca'}
-                          </td>
-                          <td className="p-4 hidden lg:table-cell">
-                            <span
-                              className={cn(
-                                'text-xs font-medium',
-                                user.mfaEnabled ? 'text-emerald-500' : 'text-muted-foreground',
-                              )}
-                            >
-                              {user.mfaEnabled ? 'Ativado' : 'Desativado'}
-                            </span>
-                          </td>
-                        </tr>
+                        <TableRow key={u.id}>
+                          <TableCell className="w-full max-w-0 sm:w-auto sm:max-w-none">
+                            <p className="truncate text-base font-medium">{name}{u.id === me?.id && ' (você)'}</p>
+                            {name !== u.email && <p className="truncate text-muted-foreground">{u.email}</p>}
+                          </TableCell>
+                          <TableCell>
+                            {editable && grantable && role
+                              ? <RoleSelect user={u} name={name} roleId={role.id} roles={grantable} />
+                              : role ? roleName(role) : 'Sem perfil'}
+                          </TableCell>
+                          <TableCell className="hidden text-muted-foreground sm:table-cell">{STATUS_LABELS[u.status]}</TableCell>
+                          <TableCell className="hidden whitespace-nowrap text-muted-foreground md:table-cell">{formatDateTime(u.lastLoginAt) ?? 'Nunca entrou'}</TableCell>
+                        </TableRow>
                       );
                     })}
-                  </tbody>
-                </table>
-              </div>
-            )}
-
-            {/* Pagination */}
-            {usersMeta && usersMeta.totalPages > 1 && (
-              <div className="flex items-center justify-between p-4 border-t border-border">
-                <p className="text-xs text-muted-foreground">
-                  Pagina {usersMeta.page} de {usersMeta.totalPages}
-                  {usersMeta.total != null && (
-                    <span className="ml-1">({usersMeta.total} usuarios)</span>
-                  )}
-                </p>
-                <div className="flex gap-2">
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    disabled={page <= 1}
-                    onClick={() => setPage((p) => Math.max(1, p - 1))}
-                    className="gap-1"
-                  >
-                    <ChevronLeft className="h-4 w-4" />
-                    Anterior
-                  </Button>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    disabled={page >= usersMeta.totalPages}
-                    onClick={() => setPage((p) => p + 1)}
-                    className="gap-1"
-                  >
-                    Proximo
-                    <ChevronRight className="h-4 w-4" />
-                  </Button>
-                </div>
-              </div>
-            )}
-          </div>
+              </TableBody>
+            </Table>
+          )}
+          <Pagination meta={users.data?.meta} onPage={setPage} />
         </TabsContent>
 
-        {/* Invites Tab */}
         <TabsContent value="invites">
-          <div className="card-elevated rounded-xl">
-            {invites.isLoading ? (
-              <div className="p-5 space-y-3">
-                {Array.from({ length: 3 }).map((_, i) => (
-                  <Skeleton key={i} className="h-12 w-full" />
-                ))}
-              </div>
-            ) : invitesData.length === 0 ? (
-              <div className="flex flex-col items-center justify-center py-16 text-center">
-                <Mail className="h-8 w-8 text-muted-foreground mb-2" />
-                <p className="text-sm text-muted-foreground">Nenhum convite pendente</p>
-                <Button onClick={() => setInviteOpen(true)} className="mt-4 gap-2" size="sm">
-                  <UserPlus className="h-4 w-4" />
-                  Enviar Convite
-                </Button>
-              </div>
-            ) : (
-              <div className="overflow-auto">
-                <table className="w-full text-sm">
-                  <thead>
-                    <tr className="border-b border-border">
-                      <th className="text-left text-xs font-medium text-muted-foreground p-4">Email</th>
-                      <th className="text-left text-xs font-medium text-muted-foreground p-4 hidden sm:table-cell">Enviado em</th>
-                      <th className="text-left text-xs font-medium text-muted-foreground p-4 hidden sm:table-cell">Expira em</th>
-                      <th className="text-left text-xs font-medium text-muted-foreground p-4">Status</th>
-                      <th className="text-right text-xs font-medium text-muted-foreground p-4">Acoes</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {invitesData.map((invite) => {
-                      const isExpired = new Date(invite.expiresAt) < new Date();
-                      const isAccepted = !!invite.acceptedAt;
-                      return (
-                        <tr
-                          key={invite.id}
-                          className="border-b border-border/50 last:border-0 hover:bg-secondary/50 transition-colors"
-                        >
-                          <td className="p-4 font-medium">{invite.email}</td>
-                          <td className="p-4 text-muted-foreground text-xs hidden sm:table-cell">
-                            {new Intl.DateTimeFormat('pt-BR').format(new Date(invite.createdAt))}
-                          </td>
-                          <td className="p-4 text-muted-foreground text-xs hidden sm:table-cell">
-                            {new Intl.DateTimeFormat('pt-BR').format(new Date(invite.expiresAt))}
-                          </td>
-                          <td className="p-4">
-                            {isAccepted ? (
-                              <Badge variant="outline" className="bg-emerald-500/10 text-emerald-500 border-emerald-500/20 text-[10px]">
-                                Aceito
-                              </Badge>
-                            ) : isExpired ? (
-                              <Badge variant="outline" className="bg-red-500/10 text-red-500 border-red-500/20 text-[10px]">
-                                Expirado
-                              </Badge>
-                            ) : (
-                              <Badge variant="outline" className="bg-yellow-500/10 text-yellow-500 border-yellow-500/20 text-[10px]">
-                                Pendente
-                              </Badge>
-                            )}
-                          </td>
-                          <td className="p-4 text-right">
-                            {!isAccepted && !isExpired && (
-                              <Button
-                                variant="ghost"
-                                size="sm"
-                                className="h-7 gap-1 text-xs text-destructive hover:text-destructive"
-                                onClick={() => handleCancelInvite(invite.id)}
-                                disabled={cancelInviteMutation.isPending}
-                              >
-                                <X className="h-3 w-3" />
-                                Cancelar
-                              </Button>
-                            )}
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </div>
+          {invites.isError ? (
+            <ErrorState error={invites.error} onRetry={invites.refetch} />
+          ) : invites.data?.length === 0 ? (
+            <EmptyState title="Nenhum convite pendente" description="Convide quem cuida do catálogo com você. Cada pessoa entra com a própria senha.">
+              {canInvite && <Button onClick={() => setInviteOpen(true)}>Convidar pessoa</Button>}
+            </EmptyState>
+          ) : (
+            <>
+              <p className="mb-6 max-w-[60ch] text-muted-foreground">
+                A VibeDistro não envia e-mail de convite. Copie o link e mande você para cada pessoa. O link vale por 7 dias.
+              </p>
+              <Table>
+                <TableHeader>
+                  <TableRow className="hover:bg-transparent">
+                    <TableHead>E-mail</TableHead>
+                    <TableHead className="hidden sm:table-cell">Perfil</TableHead>
+                    <TableHead className="hidden md:table-cell">Vale até</TableHead>
+                    <TableHead><span className="sr-only">Ações</span></TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {invites.isLoading
+                    ? <LoadingRows columns={4} />
+                    : invites.data?.map((invite) => {
+                        const { token } = invite;
+                        const role = roles?.find((r) => r.id === invite.roleId);
+                        return (
+                          <TableRow key={invite.id}>
+                            <TableCell className="break-all text-base font-medium">{invite.email}</TableCell>
+                            <TableCell className="hidden text-muted-foreground sm:table-cell">{role && roleName(role)}</TableCell>
+                            <TableCell className="hidden whitespace-nowrap text-muted-foreground md:table-cell">{formatDateTime(invite.expiresAt)}</TableCell>
+                            <TableCell>
+                              <div className="flex flex-col items-end gap-2 sm:flex-row sm:justify-end">
+                                {token && (
+                                  <Button variant="outline" size="sm" aria-label={`Copiar link do convite de ${invite.email}`} onClick={() => copyInviteLink(token)}>
+                                    Copiar link
+                                  </Button>
+                                )}
+                                {canCancelInvite && (
+                                  <Button variant="ghost" size="sm" aria-label={`Cancelar convite de ${invite.email}`} disabled={cancelInvite.isPending} onClick={() => onCancelInvite(invite.id)}>
+                                    Cancelar convite
+                                  </Button>
+                                )}
+                              </div>
+                            </TableCell>
+                          </TableRow>
+                        );
+                      })}
+                </TableBody>
+              </Table>
+            </>
+          )}
         </TabsContent>
       </Tabs>
 
-      {/* Invite Sheet */}
-      <Sheet open={inviteOpen} onOpenChange={setInviteOpen}>
-        <SheetContent>
-          <SheetHeader>
-            <SheetTitle>Convidar Membro</SheetTitle>
-            <SheetDescription>
-              Envie um convite por email para um novo membro da equipe.
-            </SheetDescription>
-          </SheetHeader>
-          <div className="space-y-4 mt-6">
-            <div className="space-y-2">
-              <label className="text-sm font-medium">Email</label>
-              <div className="flex items-center gap-2.5 px-3 py-2 rounded-lg bg-secondary/60 border border-border/30 focus-within:border-primary/30 transition-all">
-                <Mail className="h-3.5 w-3.5 text-muted-foreground" />
-                <input
-                  type="email"
-                  placeholder="email@exemplo.com"
-                  value={inviteEmail}
-                  onChange={(e) => setInviteEmail(e.target.value)}
-                  className="flex-1 bg-transparent text-sm outline-none placeholder:text-muted-foreground/50"
-                />
-              </div>
-            </div>
-            <div className="space-y-2">
-              <label className="text-sm font-medium">Role</label>
-              <div className="flex items-center gap-2.5 px-3 py-2 rounded-lg bg-secondary/60 border border-border/30 focus-within:border-primary/30 transition-all">
-                <Shield className="h-3.5 w-3.5 text-muted-foreground" />
-                <input
-                  type="text"
-                  placeholder="ID do role (ex: admin, editor, viewer)"
-                  value={inviteRole}
-                  onChange={(e) => setInviteRole(e.target.value)}
-                  className="flex-1 bg-transparent text-sm outline-none placeholder:text-muted-foreground/50"
-                />
-              </div>
-            </div>
-            <Button
-              onClick={handleInvite}
-              disabled={!inviteEmail || !inviteRole || inviteMutation.isPending}
-              className="w-full gap-2"
-            >
-              <UserPlus className="h-4 w-4" />
-              {inviteMutation.isPending ? 'Enviando...' : 'Enviar Convite'}
-            </Button>
-            {inviteMutation.isError && (
-              <p className="text-xs text-destructive text-center">
-                Erro ao enviar convite. Tente novamente.
-              </p>
-            )}
-          </div>
-        </SheetContent>
-      </Sheet>
-    </div>
+      <InviteSheet open={inviteOpen} onOpenChange={setInviteOpen} roles={grantable} />
+    </>
   );
+}
+
+function RoleSelect({ user, name, roleId, roles }: {
+  user: User;
+  name: string;
+  roleId: string;
+  roles: { id: string; name: string; slug: string }[];
+}) {
+  const updateRole = useUpdateUserRole();
+  return (
+    <Select
+      value={roleId}
+      disabled={updateRole.isPending}
+      onValueChange={(next) =>
+        updateRole.mutate({ id: user.id, roleId: next }, {
+          onSuccess: () => toast.success(`Perfil de ${name} alterado`),
+          onError: (error) => toast.error(`O perfil não foi alterado. ${error.message}`),
+        })
+      }
+    >
+      <SelectTrigger aria-label={`Perfil de ${name}`} className="w-40 sm:w-56"><SelectValue /></SelectTrigger>
+      <SelectContent>
+        {roles.map((r) => <SelectItem key={r.id} value={r.id}>{roleName(r)}</SelectItem>)}
+      </SelectContent>
+    </Select>
+  );
+}
+
+function LoadingRows({ columns }: { columns: number }) {
+  return Array.from({ length: 4 }, (_, i) => (
+    <TableRow key={i}>
+      <TableCell colSpan={columns}><Skeleton className="h-10 w-full" /></TableCell>
+    </TableRow>
+  ));
 }

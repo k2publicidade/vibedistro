@@ -15,14 +15,14 @@ export class TicketsController {
   @RequirePermissions('ticket:read:tenant')
   @ApiOperation({ summary: 'List tickets' })
   findAll(@CurrentUser() user: SessionUser, @Query() query: any) {
-    return this.service.findAll(user.tenantId, query);
+    return this.service.findAll(user, query);
   }
 
   @Get(':id')
   @RequirePermissions('ticket:read:tenant')
   @ApiOperation({ summary: 'Get ticket with messages' })
   findOne(@CurrentUser() user: SessionUser, @Param('id') id: string) {
-    return this.service.findOne(user.tenantId, id);
+    return this.service.findOne(user, id);
   }
 
   @Post()
@@ -36,13 +36,13 @@ export class TicketsController {
   @RequirePermissions('ticket:update:tenant')
   @ApiOperation({ summary: 'Update ticket status/priority' })
   update(@CurrentUser() user: SessionUser, @Param('id') id: string, @Body() dto: any) {
-    return this.service.update(user.tenantId, id, dto);
+    return this.service.update(user, id, dto);
   }
 
   @Post(':id/messages')
   @RequirePermissions('ticket:create:tenant')
   @ApiOperation({ summary: 'Add message to ticket' })
   addMessage(@CurrentUser() user: SessionUser, @Param('id') id: string, @Body() dto: any) {
-    return this.service.addMessage(user.tenantId, id, dto, user.id);
+    return this.service.addMessage(user, id, dto);
   }
 }

@@ -78,13 +78,13 @@ export function batchIdFor(date: Date): string {
 /** Lists everything that would make the DSP reject the release; empty = ready. */
 export function deliveryProblems(r: ReleaseForDelivery): string[] {
   const p: string[] = [];
-  if (!r.upc) p.push('Release sem UPC/EAN.');
-  if (!r.genre) p.push('Release sem genero.');
-  if (!r.coverAsset?.checksum || !r.coverAsset.widthPx || r.coverAsset.deletedAt) p.push('Capa ausente ou nao validada.');
-  if (!r.releaseTracks.length) p.push('Release sem faixas.');
+  if (!r.upc) p.push('Falta o UPC/EAN.');
+  if (!r.genre) p.push('Falta o gênero.');
+  if (!r.coverAsset?.checksum || !r.coverAsset.widthPx || r.coverAsset.deletedAt) p.push('Falta a capa.');
+  if (!r.releaseTracks.length) p.push('Nenhuma faixa adicionada.');
   r.releaseTracks.forEach(({ track: t }, i) => {
     if (!t.isrc) p.push(`Faixa ${i + 1} sem ISRC.`);
-    if (!t.audioAsset?.checksum || !t.audioAsset.sampleRate || t.audioAsset.deletedAt) p.push(`Faixa ${i + 1} sem master validado.`);
+    if (!t.audioAsset?.checksum || !t.audioAsset.sampleRate || t.audioAsset.deletedAt) p.push(`Faixa ${i + 1} sem master.`);
   });
   return p;
 }
@@ -100,7 +100,7 @@ export function buildDeliveryPackage(
   },
 ): DeliveryPackage {
   const problems = deliveryProblems(r);
-  if (problems.length) throw new Error(`Release ${r.id} nao pode ser entregue: ${problems.join(' ')}`);
+  if (problems.length) throw new Error(`O lançamento ${r.id} não pode ser entregue: ${problems.join(' ')}`);
 
   const upc = r.upc!;
   const cover = r.coverAsset!;

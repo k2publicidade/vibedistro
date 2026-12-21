@@ -1,72 +1,51 @@
 'use client';
 
+import { useState } from 'react';
 import { toast } from 'sonner';
-import { Loader2 } from 'lucide-react';
-
 import {
-  AlertDialog,
-  AlertDialogContent,
-  AlertDialogHeader,
-  AlertDialogTitle,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogCancel,
-  AlertDialogAction,
+  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
+  AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger,
 } from '@/components/ui/alert-dialog';
+import { Button } from '@/components/ui/button';
 import { useDeleteArtist } from '@/lib/hooks/use-artists';
 import type { Artist } from '@/lib/types';
 
-interface DeleteArtistDialogProps {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-  artist: Artist | null;
-}
-
-export function DeleteArtistDialog({
-  open,
-  onOpenChange,
-  artist,
-}: DeleteArtistDialogProps) {
+export function DeleteArtistDialog({ artist, onDeleted }: { artist: Artist; onDeleted: () => void }) {
+  const [open, setOpen] = useState(false);
   const deleteArtist = useDeleteArtist();
 
-  async function handleDelete() {
-    if (!artist) return;
-    try {
-      await deleteArtist.mutateAsync(artist.id);
-      toast.success(`"${artist.stageName}" foi removido com sucesso`);
-      onOpenChange(false);
-    } catch (error) {
-      toast.error('Erro ao excluir artista. Tente novamente.');
-    }
-  }
+  const onDelete = () =>
+    deleteArtist.mutate(artist.id, {
+      onSuccess: () => {
+        toast.success('Artista excluído');
+        setOpen(false);
+        onDeleted();
+      },
+      onError: (error) => toast.error(`O artista não foi excluído. ${error.message}`),
+    });
 
   return (
-    <AlertDialog open={open} onOpenChange={onOpenChange}>
+    <AlertDialog open={open} onOpenChange={setOpen}>
+      <AlertDialogTrigger asChild>
+        <Button type="button" variant="ghost">Excluir artista</Button>
+      </AlertDialogTrigger>
       <AlertDialogContent>
         <AlertDialogHeader>
-          <AlertDialogTitle>Excluir Artista</AlertDialogTitle>
+          <AlertDialogTitle>Excluir {artist.stageName}?</AlertDialogTitle>
           <AlertDialogDescription>
-            Tem certeza que deseja excluir{' '}
-            <span className="font-semibold text-foreground">
-              {artist?.stageName}
-            </span>
-            ? Esta acao nao pode ser desfeita. Todos os dados associados a este
-            artista serao permanentemente removidos.
+            O artista sai da lista e não pode mais receber lançamentos. Os lançamentos que já existem continuam no catálogo.
           </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
-          <AlertDialogCancel disabled={deleteArtist.isPending}>
-            Cancelar
-          </AlertDialogCancel>
+          <AlertDialogCancel>Manter artista</AlertDialogCancel>
           <AlertDialogAction
-            onClick={handleDelete}
             disabled={deleteArtist.isPending}
-            className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+            onClick={(e) => {
+              e.preventDefault(); // stays open until the API answers
+              onDelete();
+            }}
           >
-            {deleteArtist.isPending && (
-              <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-            )}
-            Excluir
+            {deleteArtist.isPending ? 'Excluindo' : 'Excluir artista'}
           </AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>
