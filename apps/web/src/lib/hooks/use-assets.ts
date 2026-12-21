@@ -34,6 +34,7 @@ export async function uploadAsset(file: File, assetType: UploadType, onProgress?
 
   let res = await send(getToken());
   if (res.status === 401) res = await send(await getRefreshedToken()); // the token lasts 15 minutes
+  if (res.status === 413) throw new Error('O arquivo é grande demais para este servidor.');
   if (res.status >= 300) throw new Error(errorMessage(res.body ?? undefined, res.status));
   return res.body;
 }

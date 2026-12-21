@@ -2,6 +2,7 @@
 
 import { useState } from 'react';
 import Link from 'next/link';
+import { useCurrentUser } from '@/lib/hooks/use-current-user';
 import { useDeliveries, useReadiness, type Readiness } from '@/lib/hooks/use-integrations';
 import { PageHeader } from '@/components/layout/page-header';
 import { EmptyState, ErrorState, Pagination } from '@/components/layout/list-states';
@@ -46,13 +47,14 @@ const SETUP: { ok: (r: Readiness) => boolean; title: string; todo: string; done:
 
 export default function DeliveriesPage() {
   const [page, setPage] = useState(1);
+  const platform = useCurrentUser()?.roleSlug === 'super_admin'; // a label cannot act on the distributor's setup
   const deliveries = useDeliveries(page);
   const readiness = useReadiness();
   const stores = readiness.data?.stores ?? [];
 
   return (
     <>
-      <PageHeader title="Entregas" count={deliveries.data?.meta.total} description="Os pacotes montados para cada loja e o que falta para a distribuidora operar." />
+      <PageHeader title="Entregas" count={deliveries.data?.meta.total} description={platform ? 'Os pacotes montados para cada loja e o que falta para a distribuidora operar.' : 'Os pacotes montados para cada loja.'} />
 
       {deliveries.isError ? (
         <ErrorState error={deliveries.error} onRetry={deliveries.refetch} />
@@ -97,7 +99,7 @@ export default function DeliveriesPage() {
       )}
       <Pagination meta={deliveries.data?.meta} onPage={setPage} />
 
-      <section aria-labelledby="setup" className="pt-16">
+      {platform && <section aria-labelledby="setup" className="pt-16">
         <h2 id="setup" className="text-3xl font-semibold tracking-[-0.03em]">Preparação da distribuidora</h2>
         {readiness.isError ? (
           <ErrorState error={readiness.error} onRetry={readiness.refetch} />
@@ -117,7 +119,7 @@ export default function DeliveriesPage() {
             })}
           </dl>
         )}
-      </section>
+      </section>}
     </>
   );
 }

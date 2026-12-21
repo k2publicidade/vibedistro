@@ -101,3 +101,17 @@ jobs:
 
       - name: Run tests
         run: npm test
+
+      # Compiled code on plain Node, as in production: seed, API, worker, one real delivery package
+      - name: Demo environment starts
+        env:
+          NODE_ENV: production
+          SEED_ADMIN_PASSWORD: ci-admin-password
+          DEMO_CLIENT_PASSWORD: ci-client-password
+          DDEX_SENDER_DPID: PADPIDADEMO0000000
+          ISRC_REGISTRANT_PREFIX: BRZZZ
+          STORAGE_LOCAL_DIR: ${{ runner.temp }}/demo
+        run: |
+          npx turbo run build --filter=@vibedistro/api --filter=@vibedistro/worker
+          bash scripts/demo-start.sh > demo.log 2>&1 &
+          timeout 180 bash -c 'until grep -q "demo: pronto" demo.log; do sleep 2; done' || { tail -n 60 demo.log; exit 1; }

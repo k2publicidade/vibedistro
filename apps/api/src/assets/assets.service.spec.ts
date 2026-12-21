@@ -112,6 +112,7 @@ describe('media-inspect', () => {
     expect(inspectImage(png({ w: 3000, h: 2999 }))).toMatchObject({ format: 'PNG', width: 3000, height: 2999, rgb8: true, icc: null });
     expect(inspectImage(png({ iccDesc: 'Display P3' }))).toMatchObject({ icc: { srgb: false } });
     expect(inspectImage(jpeg({ iccDesc: 'sRGB IEC61966-2.1' }))).toMatchObject({ format: 'JPEG', width: 3000, rgb8: true, icc: { srgb: true } });
+    expect(inspectImage(jpeg({ iccDesc: '\0s\0R\0G\0B' }))).toMatchObject({ icc: { srgb: true } }); // ICC v4: UTF-16BE
     expect(inspectImage(jpeg({ components: 4 }))).toMatchObject({ rgb8: false });
   });
 

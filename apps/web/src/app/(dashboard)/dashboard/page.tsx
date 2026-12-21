@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { statusInfo } from '@/lib/release-status';
-import { useCan } from '@/lib/hooks/use-current-user';
+import { useCan, useCurrentUser } from '@/lib/hooks/use-current-user';
 import { useReadiness } from '@/lib/hooks/use-integrations';
 import { useReleases } from '@/lib/hooks/use-releases';
 import { PageHeader } from '@/components/layout/page-header';
@@ -16,6 +16,7 @@ import type { ReleaseStatus } from '@/lib/types';
 export default function DashboardPage() {
   const canApprove = useCan('release:approve:tenant');
   const canSubmit = useCan('release:submit:tenant');
+  const platform = useCurrentUser()?.roleSlug === 'super_admin'; // a label cannot act on the distributor's setup
   const readiness = useReadiness().data;
   const { data, error, isLoading, refetch } = useReleases({ perPage: 50, sortBy: 'updatedAt', sortOrder: 'desc' });
 
@@ -54,7 +55,7 @@ export default function DashboardPage() {
         <Button asChild size="lg"><Link href="/releases/new">Novo lançamento</Link></Button>
       </PageHeader>
 
-      {readiness && (!readiness.dpid || !readiness.isrcPrefix || !readiness.sharedStorage) && (
+      {platform && readiness && (!readiness.dpid || !readiness.isrcPrefix || !readiness.sharedStorage) && (
         <p className="border-t py-4 text-destructive">
           A distribuidora ainda não está pronta para entregar.{' '}
           <Link href="/integrations" className="underline underline-offset-4">Ver o que falta</Link>

@@ -8,7 +8,9 @@ import { audioProblems, coverProblems, inspectAudio, inspectImage } from './medi
 
 export const STORAGE = Symbol('STORAGE');
 
-const MAX_AUDIO_SIZE = 200 * 1024 * 1024; // 200MB — same as the multer limit in the controller
+/** Uploads are held in memory: lower MAX_AUDIO_MB on a small server. */
+export const MAX_AUDIO_MB = Number(process.env['MAX_AUDIO_MB'] ?? 200);
+const MAX_AUDIO_SIZE = MAX_AUDIO_MB * 1024 * 1024;
 const MAX_IMAGE_SIZE = 20 * 1024 * 1024;  // 20MB
 
 const MIME_BY_FORMAT: Record<string, string> = {
@@ -36,7 +38,7 @@ export class AssetsService {
     let specs: Record<string, number | string | null> = {};
 
     if (assetType === 'AUDIO') {
-      if (file.size > MAX_AUDIO_SIZE) throw new BadRequestException('O áudio passa de 200 MB.');
+      if (file.size > MAX_AUDIO_SIZE) throw new BadRequestException(`O áudio passa de ${MAX_AUDIO_MB} MB.`);
       const info = inspectAudio(file.buffer);
       const problems = audioProblems(info);
       if (problems.length) throw new BadRequestException(problems.join(' '));

@@ -1,0 +1,89 @@
+# Ambiente de demonstração, separado da produção (dados fictícios, nada vai para lojas).
+# Render -> New -> Blueprint -> este repositório, a branch com este arquivo e Blueprint Path = render.demo.yaml
+#
+# API e worker dividem um serviço porque o disco da Render só pode ser usado por um.
+# O Postgres grátis expira em 30 dias; a fila grátis não guarda nada ao reiniciar.
+
+services:
+  - type: web
+    name: vibedistro-demo-api
+    runtime: node
+    plan: starter
+    region: oregon
+    buildCommand: npm ci --include=dev --ignore-scripts && npx turbo run build --filter=@vibedistro/api --filter=@vibedistro/worker
+    startCommand: bash scripts/demo-start.sh
+    healthCheckPath: /api/v1/health
+    disk:
+      name: arquivos
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      - key: NODE_VERSION
+        value: "20"
+      - key: NODE_ENV
+        value: production
+      - key: PORT
+        value: 3001
+      - key: DATABASE_URL
+        fromDatabase:
+          name: vibedistro-demo-db
+          property: connectionString
+      - key: REDIS_URL
+        fromService:
+          type: keyvalue
+          name: vibedistro-demo-fila
+          property: connectionString
+      - key: JWT_SECRET
+        generateValue: true
+      - key: JWT_REFRESH_SECRET
+        generateValue: true
+      - key: SEED_ADMIN_PASSWORD
+        sync: false   # você digita na criação: 12 caracteres ou mais
+      - key: DEMO_CLIENT_PASSWORD
+        sync: false   # você digita na criação: 12 caracteres ou mais
+      - key: ALLOWED_ORIGINS
+        value: https://vibedistro-demo.onrender.com
+      - key: STORAGE_PROVIDER
+        value: local
+      - key: STORAGE_LOCAL_DIR
+        value: /var/data
+      - key: MAX_AUDIO_MB
+        value: "80"   # o arquivo passa pela memória, e o servidor tem 512 MB
+      - key: REVELATOR_ENABLED
+        value: "false"
+      # Identificadores fictícios: só servem para montar pacotes de teste
+      - key: DDEX_SENDER_DPID
+        value: PADPIDADEMO0000000
+      - key: DDEX_SENDER_NAME
+        value: VibeDistro Demo
+      - key: DDEX_MESSAGE_CONTROL_TYPE
+        value: TestMessage
+      - key: ISRC_REGISTRANT_PREFIX
+        value: BRZZZ
+
+  - type: web
+    name: vibedistro-demo
+    runtime: node
+    plan: free   # dorme após 15 minutos sem uso e leva cerca de 1 minuto para acordar
+    region: oregon
+    buildCommand: npm ci --include=dev --ignore-scripts && npx turbo run build --filter=@vibedistro/web
+    startCommand: npm -w apps/web run start
+    healthCheckPath: /login
+    envVars:
+      - key: NODE_VERSION
+        value: "20"
+      - key: NEXT_PUBLIC_API_URL
+        value: https://vibedistro-demo-api.onrender.com
+
+  - type: keyvalue
+    name: vibedistro-demo-fila
+    plan: free
+    region: oregon
+    ipAllowList: []   # só a rede interna da Render
+    maxmemoryPolicy: noeviction
+
+databases:
+  - name: vibedistro-demo-db
+    plan: free
+    region: oregon
+    ipAllowList: []

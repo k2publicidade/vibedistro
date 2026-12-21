@@ -221,3 +221,20 @@ Nenhuma senha, token ou chave entra neste repositorio: ele e publico. As que ja
 apareceram em versoes antigas deste arquivo e do `DEPLOY.md` continuam no
 historico do git e precisam ser trocadas nos paineis (Supabase, Upstash,
 Revelator).
+
+---
+
+## Ambiente de demonstração
+
+Separado da produção, com dados fictícios. Só precisa de uma conta na Render: `render.demo.yaml` cria o site, a API com o worker, o banco e a fila. A Render permite um banco grátis e uma fila grátis por conta.
+
+1. Render → **New → Blueprint** → repositório `k2publicidade/vibedistro`.
+2. Escolha a branch que tem o arquivo e, em **Blueprint Path**, digite `render.demo.yaml`.
+3. Digite as duas senhas pedidas, com 12 caracteres ou mais: `SEED_ADMIN_PASSWORD` (sua, `admin@vibedistro.com`) e `DEMO_CLIENT_PASSWORD` (do cliente, `cliente@demo.vibedistro.com`).
+4. Confira o custo na tela e aplique.
+5. **Antes de alguém entrar**, confira se os endereços criados são `vibedistro-demo.onrender.com` (site) e `vibedistro-demo-api.onrender.com` (API). Se a Render criou outros, os nomes já eram de alguém: corrija `NEXT_PUBLIC_API_URL` e `ALLOWED_ORIGINS` e publique o site de novo, senão as senhas iriam para o servidor de outra pessoa.
+6. Quando o log da API mostrar `demo: pronto`, abra o site.
+
+- O site grátis dorme após 15 minutos sem uso: abra o link um pouco antes de mostrar.
+- O banco grátis expira em 30 dias. Para encerrar, exclua o Blueprint e os serviços dele.
+- Os identificadores DDEX e ISRC são fictícios. Nunca use este ambiente para entregar a uma loja.

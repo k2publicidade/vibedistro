@@ -140,7 +140,8 @@ function parseImage(buf: Buffer): ImageInfo | null {
 // shortcut: matches the profile by its description text ("sRGB IEC61966-2.1" etc.),
 // upgrade to a full ICC parser if a DSP rejects a profile this lets through.
 function isSrgbProfile(profile: Buffer): boolean {
-  return profile.toString('latin1').includes('sRGB') || profile.toString('utf16le').includes('sRGB');
+  // v2 profiles name themselves in ASCII, v4 in UTF-16BE: without the NUL bytes both read the same
+  return profile.toString('latin1').replace(/\0/g, '').includes('sRGB');
 }
 
 export const AUDIO_RULES = { minSampleRate: 44_100, bitDepths: [16, 24], channels: 2, minDurationMs: 2_000 };
